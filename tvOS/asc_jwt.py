@@ -1,8 +1,11 @@
 """Mints a short-lived App Store Connect API token. Key id and issuer are not secret;
 the .p8 stays in ~/.appstoreconnect/private_keys and is never printed."""
-import base64, json, subprocess, time
+import argparse, base64, json, subprocess, time
 
-KEY_ID = "65298RSLYG"
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--app-manager", action="store_true",
+                    help="Use the App Manager key instead of the default Developer key")
+KEY_ID = "LLTFDHR7YD" if parser.parse_args().app_manager else "MA62Z49VWK"
 ISSUER = "a5f4aa01-2327-491e-b9c4-31f2e2beb63e"
 KEY = f"{__import__('os').path.expanduser('~')}/.appstoreconnect/private_keys/AuthKey_{KEY_ID}.p8"
 
