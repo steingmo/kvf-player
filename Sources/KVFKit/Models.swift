@@ -17,6 +17,15 @@ public struct Channel: Identifiable, Hashable, Sendable {
     public let tagline: String
     public let kind: Kind
     public let url: URL
+
+    /// Which of kvf.fo's two schedules covers this channel. The others have none.
+    public var guideKind: Kind? {
+        switch id {
+        case "sjonvarp": .tv
+        case "utvarp": .radio
+        default: nil
+        }
+    }
 }
 
 public let channels: [Channel] = [
@@ -32,6 +41,39 @@ public let channels: [Channel] = [
     Channel(
         id: "tingutvarp", name: "Tingútvarp", tagline: "Útvarp úr Løgtinginum", kind: .radio,
         url: URL(string: "https://play.kringvarp.fo/redirect/tingradio/_definst_/tingradio.stream?type=m3u8")!),
+]
+
+/// The Apple TV line-up: KVF's own channels plus the other Faroese radio stations.
+/// Kept apart from `channels`, which is what the Mac app's sidebar shows.
+public let liveLineup: [Channel] = [
+    channels[0],
+    Channel(
+        id: "kvf2", name: "KVF2", tagline: "Beinleiðis sjónvarp", kind: .tv,
+        url: URL(string: "https://play.kringvarp.fo/redirect/kvf-2/_definst_/smil:kvf-2.smil?type=m3u8")!),
+    channels[1],
+    channels[2],
+    Channel(
+        id: "kvf2-utvarp", name: "KVF2 útvarp", tagline: "Beinleiðis útvarp", kind: .radio,
+        url: URL(string: "https://play.kringvarp.fo/redirect/radio2/_definst_/radio2.stream?type=m3u8")!),
+    channels[3],
+    Channel(
+        id: "fm1", name: "FM1", tagline: "Beinleiðis útvarp", kind: .radio,
+        url: URL(string: "https://stream-secure.midlar.fo/fm1-128")!),
+    Channel(
+        id: "voxpop", name: "VoxPop", tagline: "Beinleiðis útvarp", kind: .radio,
+        url: URL(string: "https://stream-secure.midlar.fo/voxpop-128")!),
+    Channel(
+        id: "aldan", name: "Aldan", tagline: "Beinleiðis útvarp", kind: .radio,
+        url: URL(string: "https://streaming.radio.co/s4d14b9fcc/listen")!),
+    Channel(
+        id: "nordlysid", name: "Norðlýsið", tagline: "Beinleiðis útvarp", kind: .radio,
+        url: URL(string: "https://liveradio.stream.fo/listen/nordlysid/web")!),
+    Channel(
+        id: "sjey", name: "Sjey", tagline: "Beinleiðis útvarp", kind: .radio,
+        url: URL(string: "https://lurta.sjey.fo/high_aac")!),
+    Channel(
+        id: "lindin", name: "Lindin", tagline: "Beinleiðis útvarp", kind: .radio,
+        url: URL(string: "https://high.lindin.fo/")!),
 ]
 
 public let defaultChannelID = "sjonvarp"
@@ -108,28 +150,32 @@ public struct GuideDay: Sendable {
     /// baked in when the page is rendered and we cache pages for 15 minutes, so it
     /// drifts — and KVF's own copy is often already behind. Nil unless this is
     /// today's schedule, or when the day has not started yet.
-    public func onAir(now: Date = Date()) -> GuideEntry.ID? {
-        guard date == todayDateString(now) else { return nil }
+    public func onAir(now: Date = Date()) -> GuideEntry.ID? { nowAndNext(at: now).now?.id }
 
-        let minutesNow = Calendar.current.component(.hour, from: now) * 60
-            + Calendar.current.component(.minute, from: now)
+    /// The programme on air and the one after it. Before the day starts only `next` is set.
+    public func nowAndNext(at date: Date = Date()) -> (now: GuideEntry?, next: GuideEntry?) {
+        guard self.date == todayDateString(date) else { return (nil, nil) }
+
+        let minutesNow = faroeseCalendar.component(.hour, from: date) * 60
+            + faroeseCalendar.component(.minute, from: date)
 
         // Radio days run past midnight — 23:00 is followed by 00:00, which belongs to
         // tomorrow. Carry a day's offset from the wrap so those entries sort last
         // instead of matching every time of day.
         var offset = 0
         var previous = -1
-        var onAir: GuideEntry.ID?
+        var onAir: GuideEntry?
 
         for entry in entries {
             guard let start = minutesSinceMidnight(entry.time) else { continue }
             if start < previous { offset += 24 * 60 }
             previous = start
 
-            if start + offset <= minutesNow { onAir = entry.id } else { break }
+            guard start + offset <= minutesNow else { return (onAir, entry) }
+            onAir = entry
         }
 
-        return onAir
+        return (onAir, nil)
     }
 }
 

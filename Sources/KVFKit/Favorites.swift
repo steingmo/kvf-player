@@ -16,9 +16,11 @@ public final class Favorites {
 
     public var isEmpty: Bool { shows.isEmpty && vitShows.isEmpty }
 
-    private init() {
-        shows = Self.load(Self.key) ?? []
-        vitShows = Self.load(Self.vitKey) ?? []
+    private init() { reload() }
+
+    public func reload() {
+        shows = Storage.load(Self.key) ?? []
+        vitShows = Storage.load(Self.vitKey) ?? []
     }
 
     public func contains(_ show: Show) -> Bool { shows.contains(show) }
@@ -29,7 +31,7 @@ public final class Favorites {
         } else {
             shows.append(show)
         }
-        Self.save(shows, to: Self.key)
+        Storage.save(shows, to: Self.key)
     }
 
     public func contains(_ show: VitShow) -> Bool { vitShows.contains(show) }
@@ -40,16 +42,7 @@ public final class Favorites {
         } else {
             vitShows.append(show)
         }
-        Self.save(vitShows, to: Self.vitKey)
-    }
-
-    private static func load<Value: Decodable>(_ key: String) -> [Value]? {
-        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode([Value].self, from: data)
-    }
-
-    private static func save(_ value: some Encodable, to key: String) {
-        UserDefaults.standard.set(try? JSONEncoder().encode(value), forKey: key)
+        Storage.save(vitShows, to: Self.vitKey)
     }
 }
 
@@ -65,19 +58,27 @@ private let months = [
     "juli", "august", "september", "oktober", "november", "desember",
 ]
 
+/// KVF's schedule is in Faroese time, wherever the viewer's clock happens to be set.
+public let faroeseCalendar: Calendar = {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "Atlantic/Faroe") ?? .gmt
+    return calendar
+}()
+
 private let isoFormatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = faroeseCalendar.timeZone
     formatter.dateFormat = "yyyy-MM-dd"
     return formatter
 }()
 
-/// "YYYY-MM-DD" for today, in the viewer's own time zone.
+/// "YYYY-MM-DD" for today in the Faroes.
 public func todayDateString(_ date: Date = Date()) -> String { isoFormatter.string(from: date) }
 
 public func addDays(_ days: Int, to dateString: String) -> String {
     guard let date = isoFormatter.date(from: dateString),
-          let moved = Calendar.current.date(byAdding: .day, value: days, to: date)
+          let moved = faroeseCalendar.date(byAdding: .day, value: days, to: date)
     else { return dateString }
     return isoFormatter.string(from: moved)
 }
@@ -85,7 +86,7 @@ public func addDays(_ days: Int, to dateString: String) -> String {
 /// "mánadagur 18. august" — the guide's day header.
 public func formatGuideDate(_ dateString: String) -> String {
     guard let date = isoFormatter.date(from: dateString) else { return dateString }
-    let parts = Calendar.current.dateComponents([.weekday, .day, .month], from: date)
+    let parts = faroeseCalendar.dateComponents([.weekday, .day, .month], from: date)
     guard let weekday = parts.weekday, let day = parts.day, let month = parts.month else { return dateString }
     return "\(weekdays[weekday - 1]) \(day). \(months[month - 1])"
 }

@@ -1,4 +1,3 @@
-import AVKit
 import SwiftUI
 
 @main
@@ -16,12 +15,37 @@ struct KVFTVApp: App {
 }
 
 struct RootView: View {
+    @State private var router = Router.shared
+    @State private var order = TabOrder.shared
+
     var body: some View {
-        TabView {
-            VitBrowseView()
-                .tabItem { Text("VIT") }
-            BrowseView()
-                .tabItem { Text("Sendingar") }
+        TabView(selection: $router.tab) {
+            ForEach(order.tabs, id: \.self) { tab in
+                page(tab)
+                    .tabItem { Text(tab.title) }
+                    .tag(tab)
+            }
+            SearchView()
+                .tabItem { Label("Leita", systemImage: "magnifyingglass") }
+                .tag(AppTab.search)
+            SettingsView()
+                .tabItem { Label("Stillingar", systemImage: "gearshape") }
+                .tag(AppTab.settings)
+        }
+        .fullScreenCover(item: $router.playing) { playable in
+            // Keyed, so opening something else from the Top Shelf replaces the player.
+            PlayerScreen(playable: playable).id(playable.id)
+        }
+        .onOpenURL { router.open($0) }
+    }
+
+    @ViewBuilder
+    private func page(_ tab: AppTab) -> some View {
+        switch tab {
+        case .vit: VitBrowseView()
+        case .shows: BrowseView()
+        case .live: LiveBrowseView()
+        case .search, .settings: EmptyView()
         }
     }
 }
@@ -47,31 +71,5 @@ struct LoadingState: View {
         } else {
             ProgressView()
         }
-    }
-}
-
-// MARK: - Player
-
-struct PlayerScreen: View {
-    let url: URL
-    let title: String
-
-    @State private var player = AVPlayer()
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VideoPlayer(player: player)
-            .ignoresSafeArea()
-            .navigationTitle(title)
-            // Keyed to the URL, not to appearing: the same screen can be reused.
-            .task(id: url) {
-                player.replaceCurrentItem(with: AVPlayerItem(url: url))
-                player.play()
-            }
-            .onDisappear {
-                player.pause()
-                player.replaceCurrentItem(with: nil)
-            }
-            .onExitCommand { dismiss() }
     }
 }

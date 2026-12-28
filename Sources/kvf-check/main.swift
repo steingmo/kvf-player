@@ -11,6 +11,46 @@ func check(_ label: String, _ passed: Bool) {
     if !passed { failures += 1 }
 }
 
+// MARK: search
+
+check("search ignores case and Faroese letters", matchesSearch("Góðan morgun Føroyar", "FOROYAR godan"))
+check("search needs every word", !matchesSearch("Góðan morgun Føroyar", "godan dag"))
+check("a blank search matches nothing", !matchesSearch("Bláa", "  "))
+
+// MARK: watch history
+
+func vitItem(_ path: String, _ sid: String) -> WatchItem {
+    WatchItem(
+        show: VitShow(path: path, title: path),
+        episode: VitEpisode(sid: sid, title: sid, date: nil, image: nil))
+}
+
+var history = WatchHistory()
+history.record(vitItem("a", "1"), position: 5, duration: 600)
+check("a few seconds is not watching", history.items.isEmpty)
+history.record(vitItem("a", "1"), position: 60, duration: 600)
+history.record(vitItem("b", "1"), position: 60, duration: 600)
+history.record(vitItem("a", "2"), position: 90, duration: 600)
+check("continue watching has one entry per show, newest first",
+      history.continueWatching.map(\.id) == ["vit:a?2", "vit:b?1"])
+check("an earlier episode keeps its place", history.items.contains { $0.id == "vit:a?1" && $0.position == 60 })
+history.record(vitItem("a", "2"), position: .nan, duration: 600)
+check("an unknown time changes nothing", history.items.first?.position == 90)
+history.record(vitItem("a", "2"), position: 580, duration: 600)
+check("a finished episode leaves the row", history.finished == ["vit:a?2"] && !history.items.contains { $0.id == "vit:a?2" })
+let decoded = try JSONDecoder().decode(WatchHistory.self, from: JSONEncoder().encode(history))
+check("history survives being stored", decoded.items == history.items && decoded.finished == history.finished)
+
+// MARK: failures
+
+let wrapped = NSError(domain: "AVFoundationErrorDomain", code: -11800, userInfo: [
+    NSUnderlyingErrorKey: NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
+])
+check("the network error is found inside AVFoundation's", Failure(wrapped) == .offline)
+check("the HLS log gives the HTTP status", Failure(wrapped, logComment: "HTTP 404: File Not Found") == .missing)
+check("kvf.fo's status is understood", Failure(HTTPError.status(url: URL(string: "https://kvf.fo")!, code: 503)) == .server)
+check("no error at all is unknown", Failure(nil) == .unknown)
+
 // MARK: stripTags
 
 check("stripTags strips markup and entities", stripTags("<b>Dagur &amp;  Vika</b>\n") == "Dagur & Vika")
@@ -69,7 +109,7 @@ check("image URL rejects an empty source", kvfImageURL("") == nil)
 // The on-air programme is derived from the clock, because kvf.fo's own marker is
 // baked into the page when it renders and we cache pages for 15 minutes.
 func at(_ hour: Int, _ minute: Int) -> Date {
-    Calendar.current.date(bySettingHour: hour, minute: minute, second: 0, of: Date())!
+    faroeseCalendar.date(bySettingHour: hour, minute: minute, second: 0, of: Date())!
 }
 
 func day(_ kind: Kind, _ times: [String], on when: Date) -> GuideDay {
@@ -102,6 +142,24 @@ check(
 check(
     "the post-midnight entry is not picked late in the evening either",
     radioDay.onAir(now: at(23, 30)) == radioDay.entries[5].id)
+
+check(
+    "next is the programme after the one on air",
+    tvDay.nowAndNext(at: at(9, 28)).next?.id == tvDay.entries[4].id)
+check(
+    "before the day starts there is only a next programme",
+    tvDay.nowAndNext(at: at(6, 0)).now == nil && tvDay.nowAndNext(at: at(6, 0)).next?.id == tvDay.entries[0].id)
+check("nothing follows the last programme", tvDay.nowAndNext(at: at(23, 0)).next == nil)
+check(
+    "next reaches past midnight on radio",
+    radioDay.nowAndNext(at: at(23, 30)).next?.id == radioDay.entries[6].id)
+check(
+    "the guide's day follows Faroese time",
+    todayDateString(ISO8601DateFormatter().date(from: "2026-07-01T22:30:00Z")!) == "2026-07-01"
+        && todayDateString(ISO8601DateFormatter().date(from: "2026-07-01T23:30:00Z")!) == "2026-07-02")
+check(
+    "only KVF Sjónvarp and Útvarp Føroya have a schedule",
+    liveLineup.filter { $0.guideKind != nil }.map(\.id) == ["sjonvarp", "utvarp"])
 
 // Another day's schedule has nothing on air.
 let otherDay = GuideDay(kind: .tv, date: "2020-01-01", entries: tvDay.entries)
