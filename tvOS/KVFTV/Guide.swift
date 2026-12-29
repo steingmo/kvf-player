@@ -32,6 +32,14 @@ final class OnAir {
         guard let kind = channel.guideKind, let day = days[kind] else { return (nil, nil) }
         return day.nowAndNext(at: clock)
     }
+
+    func progress(on channel: Channel) -> Double? {
+        channel.guideKind.flatMap { days[$0] }?.progress(at: clock)
+    }
+
+    func upcoming(on channel: Channel) -> [GuideEntry] {
+        channel.guideKind.flatMap { days[$0] }?.upcoming(at: clock) ?? []
+    }
 }
 
 /// A whole day's schedule. The days are to the left of the list rather than above it,
@@ -149,7 +157,7 @@ private struct GuideRow: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 4)
-                            .background(Color(red: 0.75, green: 0.1, blue: 0.1), in: Capsule())
+                            .background(kvfRed, in: Capsule())
                     }
                 }
                 if !entry.subtitle.isEmpty {

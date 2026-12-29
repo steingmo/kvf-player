@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 
 /// Artwork caching for the grids.
@@ -28,10 +29,11 @@ actor ImageLoader {
             request.cachePolicy = .returnCacheDataElseLoad
 
             guard let (data, _) = try? await URLSession.shared.data(for: request),
-                  let image = UIImage(data: data)
+                  let image = Self.decode(data)
             else { return nil }
 
-            decoded.setObject(image, forKey: url as NSURL, cost: data.count)
+            let cost = Int(image.size.width * image.size.height) * 4
+            decoded.setObject(image, forKey: url as NSURL, cost: cost)
             return image
         }
 
@@ -39,6 +41,20 @@ actor ImageLoader {
         let image = await task.value
         inFlight[url] = nil
         return image
+    }
+
+    /// No larger than the screen: some originals on kvf.fo are over 4700 pixels wide.
+    private static func decode(_ data: Data) -> UIImage? {
+        let options = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1920,
+        ] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options)
+        else { return nil }
+        return UIImage(cgImage: image)
     }
 }
 

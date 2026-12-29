@@ -2,6 +2,13 @@ import KVFKit
 import SwiftUI
 import TVServices
 
+struct SectionTitle: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View { Text(text).font(.system(size: 34, weight: .bold)) }
+}
+
 /// A titled row that scrolls sideways.
 struct Shelf<Item: Identifiable, Card: View>: View {
     let title: String
@@ -10,10 +17,10 @@ struct Shelf<Item: Identifiable, Card: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(.title3.weight(.semibold))
+            SectionTitle(title)
             ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: 50) {
-                    ForEach(items) { card($0).frame(width: 362) }
+                LazyHStack(alignment: .top, spacing: 40) {
+                    ForEach(items) { card($0).frame(width: 400) }
                 }
                 .padding(.vertical, 20)
             }
@@ -34,7 +41,7 @@ struct ContinueShelf: View {
                         title: item.showTitle, subtitle: item.title, image: item.image,
                         progress: item.progress, symbol: item.isVit ? vitSymbol : showSymbol)
                 }
-                .buttonStyle(.card)
+                .buttonStyle(.borderless)
                 .contextMenu {
                     Button("Byrja av nýggjum") { Router.shared.playing = .watch(item, fromStart: true) }
                     Button("Tak burtur", role: .destructive) {
@@ -47,48 +54,92 @@ struct ContinueShelf: View {
     }
 }
 
+/// "Nýggir partar": the latest from the programmes in Yndis, then KVF's own newest.
+struct NewShelf: View {
+    let episodes: [NewEpisode]
+
+    var body: some View {
+        if !episodes.isEmpty {
+            Shelf(title: "Nýggir partar", items: episodes) { new in
+                Button { Router.shared.playing = .watch(new.item, fromStart: true) } label: {
+                    MediaCard(
+                        title: new.item.showTitle, subtitle: subtitle(new), image: new.item.image,
+                        symbol: new.item.isVit ? vitSymbol : showSymbol)
+                }
+                .buttonStyle(.borderless)
+                .contextMenu {
+                    if case .show(let show, _, _) = new.item.source {
+                        Button("Allir partar", systemImage: "list.bullet") { Router.shared.showPath = [show] }
+                        FavoriteButton(show: .show(show))
+                    }
+                }
+            }
+        }
+    }
+
+    private func subtitle(_ new: NewEpisode) -> String {
+        let date = formatRecentDate(new.date)
+        return new.item.title == new.item.showTitle ? date : "\(date) · \(new.item.title)"
+    }
+}
+
 let vitSymbol = "figure.and.child.holdinghands"
 let showSymbol = "play.rectangle"
 
+/// A picture with its title underneath. For buttons in the borderless style, which
+/// lifts the picture and moves the text out of its way.
 struct MediaCard: View {
     let title: String
     var subtitle: String?
     let image: URL?
     var progress: Double?
+    var badge: String?
     let symbol: String
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 14) {
             // A fixed 16:9 box with the image as an overlay, clipped to the box. Sizing
             // the image itself and clipping after let a scaledToFill image lay out at its
             // natural width, which spilled over neighbouring tiles once focus scaled it.
             Color(white: 0.16)
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
                 .overlay {
-                    CachedImage(url: image) {
+                    CachedImage(url: image.map(kvfCardImageURL)) {
                         Image(systemName: symbol)
                             .font(.system(size: 44, weight: .light))
                             .foregroundStyle(.secondary)
                     }
                 }
-                .clipped()
                 .overlay(alignment: .bottom) {
-                    if let progress { ProgressBar(value: progress) }
+                    if let progress { ProgressBar(value: progress).padding(16) }
                 }
+                .overlay(alignment: .topLeading) {
+                    if let badge { Badge(text: badge).padding(14) }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+                .hoverEffect(.highlight)
 
-            VStack(spacing: 2) {
-                Text(title).lineLimit(subtitle == nil ? 2 : 1)
-                if let subtitle {
-                    Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 26, weight: .semibold))
+                // Kept when empty, so a row's pictures and titles line up.
+                Text(subtitle ?? " ").font(.system(size: 23)).foregroundStyle(.secondary)
             }
-            .font(.caption)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity, minHeight: 70, alignment: .top)
-            .padding(.horizontal, 8)
-            .padding(.top, 10)
-            .background(Color(white: 0.12))
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+}
+
+struct Badge: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 21, weight: .bold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background(kvfRed, in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -98,11 +149,12 @@ struct ProgressBar: View {
     var body: some View {
         GeometryReader { proxy in
             ZStack(alignment: .leading) {
-                Color.black.opacity(0.6)
+                Color.white.opacity(0.4)
                 Color.red.frame(width: proxy.size.width * value)
             }
         }
         .frame(height: 8)
+        .clipShape(Capsule())
     }
 }
 
@@ -115,12 +167,12 @@ struct VitLink: View {
         NavigationLink(value: show) {
             MediaCard(title: show.title, image: show.image, symbol: vitSymbol)
         }
-        .buttonStyle(.card)
+        .buttonStyle(.borderless)
         .contextMenu { FavoriteButton(show: .vit(show)) }
     }
 }
 
-/// With artwork, which has to be fetched per programme — so for short rows only.
+/// With artwork, which has to be fetched per programme, so only as cards come into view.
 struct ShowCardLink: View {
     let show: Show
     @State private var artwork = ShowArtwork.shared
@@ -129,27 +181,9 @@ struct ShowCardLink: View {
         NavigationLink(value: show) {
             MediaCard(title: show.title, image: artwork.images[show.id], symbol: showSymbol)
         }
-        .buttonStyle(.card)
+        .buttonStyle(.borderless)
         .contextMenu { FavoriteButton(show: .show(show)) }
         .task { await artwork.load(for: show) }
-    }
-}
-
-struct ShowTextLink: View {
-    let show: Show
-
-    var body: some View {
-        NavigationLink(value: show) {
-            Text(show.title)
-                .font(.callout)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, minHeight: 90, alignment: .leading)
-                .padding(.horizontal, 28)
-                .padding(.vertical, 10)
-                .background(Color(white: 0.16))
-        }
-        .buttonStyle(.card)
-        .contextMenu { FavoriteButton(show: .show(show)) }
     }
 }
 

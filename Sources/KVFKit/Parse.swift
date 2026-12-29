@@ -102,6 +102,19 @@ public func buildCatalogue(hubHTML: String, kindByTitle: [String: Kind]) -> [Sho
         .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
 }
 
+private let newestRE = rx("<h3>\\s*Nýggjasta\\s*</h3>(.*?)(?:<h3>|$)")
+
+/// The programmes KVF lists under "Nýggjasta" on its TV page, in its order.
+public func parseNewestShows(_ html: String, in catalogue: [Show]) -> [Show] {
+    guard let section = group(newestRE, html) else { return [] }
+    let byTitle = Dictionary(
+        catalogue.filter { $0.kind == .tv }.map { (normalizeTitle($0.title), $0) },
+        uniquingKeysWith: { first, _ in first })
+    return extractAnchors(section)
+        .filter { $0.href.contains("/sending/") }
+        .compactMap { byTitle[normalizeTitle($0.text)] }
+}
+
 // MARK: - Podcast feed
 
 private let sidRE = rx("sid=(\\d+)")
@@ -320,6 +333,15 @@ public func kvfThumbnailURL(_ source: String) -> URL? {
     return resolveKVFURL(restyled.split(separator: "?").first.map(String.init) ?? restyled)
 }
 
+private let originalImageRE = rx("/sites/default/files/(?!styles/)")
+
+/// The card-sized derivative of a full-size kvf.fo image. Other URLs are left alone.
+public func kvfCardImageURL(_ original: URL) -> URL {
+    let restyled = original.absoluteString.replacing(
+        originalImageRE, with: "/sites/default/files/styles/news_xtra_xtra_large/public/")
+    return URL(string: restyled) ?? original
+}
+
 public func kvfImageURL(_ source: String) -> URL? {
     guard !source.isEmpty else { return nil }
 
@@ -385,11 +407,34 @@ public func parseVitEpisodes(_ html: String) -> [VitEpisode] {
     return episodes
 }
 
+private let vitMoreRE = rx("pager-next[^>]*><a[^>]*href=\"([^\"]*[?&](?:amp;)?page=)\\d+\"")
+
+/// The page lists twelve episodes at a time. This is the address of the following
+/// ones, up to the page number; nil on the last page.
+public func parseVitMorePath(_ html: String) -> String? {
+    group(vitMoreRE, html)?.replacingOccurrences(of: "&amp;", with: "&")
+}
+
+private let vitSummaryRE = rx("sendinga_um_bottom.*?<p>(.*?)</p>")
+private let vitBannerRE = rx("sendinga_mynd_bottom\"[^>]*>.*?<img[^>]*src=\"([^\"]+)\"")
+
+public func parseVitSummary(_ html: String) -> String {
+    group(vitSummaryRE, html).map(stripTags) ?? ""
+}
+
+public func parseVitBanner(_ html: String) -> URL? { group(vitBannerRE, html).flatMap { kvfImageURL($0) } }
+
 private let vitPathRE = rx("href=\"(/vit/sending/[^\"]+)\"")
 private let vitRowImageRE = rx("<img[^>]*src=\"([^\"]+)\"")
 private let vitRowTitleRE = rx("views-field-title[^\"]*\".*?<a[^>]*>(.*?)</a>")
 
 public func parseVitShows(_ html: String) -> [VitShow] {
+    parseVitPageOrder(html).sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+}
+
+/// The same programmes in the order the page has them. KVF puts what it wants seen
+/// first at the top, e.g. the Christmas programmes in December.
+public func parseVitPageOrder(_ html: String) -> [VitShow] {
     var shows: [String: VitShow] = [:]
     var order: [String] = []
 
@@ -425,5 +470,4 @@ public func parseVitShows(_ html: String) -> [VitShow] {
     }
 
     return order.compactMap { shows[$0] }
-        .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
 }

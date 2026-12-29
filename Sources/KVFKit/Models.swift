@@ -104,6 +104,18 @@ public struct Episode: Identifiable, Hashable, Codable, Sendable {
     public let description: String
     public let mediaURL: URL
     public let kind: Kind
+
+    public init(
+        id: String, title: String, date: Date?, durationSec: Int, description: String, mediaURL: URL, kind: Kind
+    ) {
+        self.id = id
+        self.title = title
+        self.date = date
+        self.durationSec = durationSec
+        self.description = description
+        self.mediaURL = mediaURL
+        self.kind = kind
+    }
 }
 
 public struct ShowEpisodes: Hashable, Codable, Sendable {
@@ -154,7 +166,19 @@ public struct GuideDay: Sendable {
 
     /// The programme on air and the one after it. Before the day starts only `next` is set.
     public func nowAndNext(at date: Date = Date()) -> (now: GuideEntry?, next: GuideEntry?) {
-        guard self.date == todayDateString(date) else { return (nil, nil) }
+        let (now, _, later) = split(at: date)
+        return (now, later.first)
+    }
+
+    /// Everything still to come today.
+    public func upcoming(at date: Date = Date()) -> [GuideEntry] { split(at: date).later }
+
+    /// How much of the programme on air has been sent, 0...1. Nil for the day's last
+    /// programme, whose end the schedule does not give.
+    public func progress(at date: Date = Date()) -> Double? { split(at: date).progress }
+
+    private func split(at date: Date) -> (now: GuideEntry?, progress: Double?, later: [GuideEntry]) {
+        guard self.date == todayDateString(date) else { return (nil, nil, []) }
 
         let minutesNow = faroeseCalendar.component(.hour, from: date) * 60
             + faroeseCalendar.component(.minute, from: date)
@@ -164,18 +188,23 @@ public struct GuideDay: Sendable {
         // instead of matching every time of day.
         var offset = 0
         var previous = -1
-        var onAir: GuideEntry?
+        var onAir: (entry: GuideEntry, start: Int)?
 
-        for entry in entries {
+        for (index, entry) in entries.enumerated() {
             guard let start = minutesSinceMidnight(entry.time) else { continue }
             if start < previous { offset += 24 * 60 }
             previous = start
 
-            guard start + offset <= minutesNow else { return (onAir, entry) }
-            onAir = entry
+            guard start + offset <= minutesNow else {
+                let progress = onAir.map {
+                    Double(minutesNow - $0.start) / Double(start + offset - $0.start)
+                }
+                return (onAir?.entry, progress, Array(entries[index...]))
+            }
+            onAir = (entry, start + offset)
         }
 
-        return (onAir, nil)
+        return (onAir?.entry, nil, [])
     }
 }
 
@@ -229,6 +258,11 @@ public struct VitEpisode: Identifiable, Hashable, Sendable {
 public struct VitShowDetail: Sendable {
     public let show: VitShow
     public let episodes: [VitEpisode]
+    public let summary: String
+    /// The programme's artwork at full size.
+    public let banner: URL?
+
+    var newestDate: Date { episodes.compactMap(\.date).max() ?? .distantPast }
 }
 
 /// VIT pages have no podcast feed; the stream is assembled from the JW Player

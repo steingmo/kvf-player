@@ -91,6 +91,24 @@ public func formatGuideDate(_ dateString: String) -> String {
     return "\(weekdays[weekday - 1]) \(day). \(months[month - 1])"
 }
 
+/// "9. mai 2017" — when an episode was sent.
+public func formatDate(_ date: Date) -> String {
+    let parts = faroeseCalendar.dateComponents([.day, .month, .year], from: date)
+    guard let day = parts.day, let month = parts.month, let year = parts.year else { return "" }
+    return "\(day). \(months[month - 1]) \(year)"
+}
+
+/// "í dag", "í gjár" or "26. desember". For the last few weeks, where the year goes without saying.
+public func formatRecentDate(_ date: Date, now: Date = Date()) -> String {
+    let days = faroeseCalendar.dateComponents(
+        [.day], from: faroeseCalendar.startOfDay(for: date), to: faroeseCalendar.startOfDay(for: now)).day
+    return switch days {
+    case 0: "í dag"
+    case 1: "í gjár"
+    default: formatDate(date).split(separator: " ").dropLast().joined(separator: " ")
+    }
+}
+
 /// "1:02:03" / "4:07" — episode durations.
 public func formatDuration(_ seconds: Int) -> String {
     guard seconds > 0 else { return "" }

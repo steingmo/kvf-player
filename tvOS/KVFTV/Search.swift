@@ -8,8 +8,7 @@ struct SearchView: View {
     @State private var failure: String?
     @State private var loading = true
 
-    private let vitColumns = Array(repeating: GridItem(.flexible(), spacing: 50), count: 4)
-    private let showColumns = Array(repeating: GridItem(.flexible(), spacing: 40), count: 3)
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 40), count: 4)
 
     var body: some View {
         NavigationStack {
@@ -39,8 +38,8 @@ struct SearchView: View {
             VStack(alignment: .leading, spacing: 50) {
                 if !vitHits.isEmpty {
                     VStack(alignment: .leading, spacing: 30) {
-                        Text("VIT").font(.title3.weight(.semibold))
-                        LazyVGrid(columns: vitColumns, spacing: 50) {
+                        SectionTitle("VIT")
+                        LazyVGrid(columns: columns, spacing: 40) {
                             ForEach(vitHits) { VitLink(show: $0) }
                         }
                     }
@@ -48,9 +47,9 @@ struct SearchView: View {
                 }
                 if !showHits.isEmpty {
                     VStack(alignment: .leading, spacing: 30) {
-                        Text("Sendingar").font(.title3.weight(.semibold))
-                        LazyVGrid(columns: showColumns, spacing: 30) {
-                            ForEach(showHits) { ShowTextLink(show: $0) }
+                        SectionTitle("Sendingar")
+                        LazyVGrid(columns: columns, spacing: 40) {
+                            ForEach(showHits) { ShowCardLink(show: $0) }
                         }
                     }
                     .focusSection()

@@ -163,7 +163,7 @@ private struct EpisodeRow: View {
             HStack(spacing: 8) {
                 Image(systemName: episode.kind == .tv ? "tv" : "waveform")
                 if let date = episode.date {
-                    Text(date.formatted(date: .abbreviated, time: .omitted))
+                    Text(formatDate(date))
                 }
                 if !formatDuration(episode.durationSec).isEmpty {
                     Text(formatDuration(episode.durationSec))
@@ -251,7 +251,7 @@ struct VitShowView: View {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(episode.title)
                                     if let date = episode.date {
-                                        Text(date.formatted(date: .abbreviated, time: .omitted))
+                                        Text(formatDate(date))
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     }

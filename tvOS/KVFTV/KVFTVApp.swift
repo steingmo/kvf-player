@@ -17,21 +17,28 @@ struct KVFTVApp: App {
 struct RootView: View {
     @State private var router = Router.shared
     @State private var order = TabOrder.shared
+    /// Whether focus is on the page rather than in the tab bar.
+    @FocusState private var inPage: Bool
 
     var body: some View {
         TabView(selection: $router.tab) {
             ForEach(order.tabs, id: \.self) { tab in
                 page(tab)
+                    .focused($inPage)
                     .tabItem { Text(tab.title) }
                     .tag(tab)
             }
             SearchView()
+                .focused($inPage)
                 .tabItem { Label("Leita", systemImage: "magnifyingglass") }
                 .tag(AppTab.search)
             SettingsView()
+                .focused($inPage)
                 .tabItem { Label("Stillingar", systemImage: "gearshape") }
                 .tag(AppTab.settings)
         }
+        // From the page, Back goes up to the tab bar as usual.
+        .onExitCommand(perform: inPage ? nil : router.backToStart)
         .fullScreenCover(item: $router.playing) { playable in
             // Keyed, so opening something else from the Top Shelf replaces the player.
             PlayerScreen(playable: playable).id(playable.id)

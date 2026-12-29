@@ -94,11 +94,36 @@ public struct WatchHistory: Codable, Sendable {
 
     public mutating func forget(showID: String) { items.removeAll { $0.showID == showID } }
 
+    /// What to play when someone just presses play on a programme. `episodes` are newest
+    /// first, as kvf.fo lists them.
+    ///
+    /// Something half-seen comes first, then the newest one not seen. Except in VIT,
+    /// where most programmes tell a story: once one has ended it is watched from its
+    /// first part. Elsewhere the oldest episodes are often no longer available at all.
+    public func upNext(showID: String, among episodes: [WatchItem], newest: Date?, now: Date = Date()) -> WatchItem? {
+        if let started = items.first(where: { $0.showID == showID }) { return started }
+        let unseen = episodes.filter { !finished.contains($0.id) }
+        let fromFirst = episodes.first?.isVit == true && !isRecent(newest, now: now)
+        return (fromFirst ? unseen.last : unseen.first) ?? episodes.first
+    }
+
     /// One entry per programme: the episode watched last.
     public var continueWatching: [WatchItem] {
         var seen = Set<String>()
         return items.filter { seen.insert($0.showID).inserted }
     }
+}
+
+/// The episode sent after this one, or nil if it is the latest. `episodes` are newest first.
+public func episode(after item: WatchItem, among episodes: [WatchItem]) -> WatchItem? {
+    guard let index = episodes.firstIndex(where: { $0.id == item.id }), index > 0 else { return nil }
+    return episodes[index - 1]
+}
+
+/// Sent within the last two weeks.
+public func isRecent(_ date: Date?, now: Date = Date()) -> Bool {
+    guard let date else { return false }
+    return date > now.addingTimeInterval(-14 * 24 * 3600)
 }
 
 @Observable

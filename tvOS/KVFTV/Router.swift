@@ -61,11 +61,18 @@ final class Router {
     var livePath: [Kind] = []
     var playing: Playable?
 
+    /// What Back does once there is nothing further back on the page: return to the
+    /// start page, and only from there, where this is nil, leave the app.
+    var backToStart: (() -> Void)? {
+        let start = TabOrder.shared.tabs[0]
+        return tab == start ? nil : { self.tab = start }
+    }
+
     func open(_ url: URL) {
         guard let link = TopShelfLink(url: url) else { return }
         switch link {
         case .play(let id):
-            guard let item = WatchProgress.shared.item(id: id) else { return }
+            guard let item = WatchProgress.shared.item(id: id) ?? NewEpisodes.shared.item(id: id) else { return }
             playing = .watch(item, fromStart: false)
         case .show(let id):
             playing = nil

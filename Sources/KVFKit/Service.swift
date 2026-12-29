@@ -33,6 +33,7 @@ public actor KVFService {
 
     private var catalogueCache: Cached<[Show]>?
     private var vitCache: Cached<[VitShow]>?
+    private var vitFront: [VitShow] = []
     private var episodesCache: [String: Cached<ShowEpisodes>] = [:]
     private var guideCache: [String: Cached<GuideDay>] = [:]
     private var vitShowCache: [String: Cached<VitShowDetail>] = [:]
@@ -96,6 +97,49 @@ public actor KVFService {
         return show
     }
 
+    /// What KVF calls the newest on its TV page.
+    public func newestShows() async throws -> [Show] {
+        async let html = fetchText("\(base)/sjon")
+        let shows = parseNewestShows(try await html, in: try await catalogue())
+        guard !shows.isEmpty else { throw FeedError.layoutChanged("tí nýggjasta") }
+        return shows
+    }
+
+    /// The latest episode of each. Programmes that cannot be read, or whose episodes
+    /// have no date, are left out.
+    public func newestEpisodes(of shows: [Show], vit: [VitShow]) async -> [NewEpisode] {
+        await withTaskGroup(of: NewEpisode?.self) { group in
+            for show in shows {
+                group.addTask {
+                    guard let detail = try? await self.episodes(feedID: show.feedID),
+                          let episode = detail.episodes.first, let date = episode.date else { return nil }
+                    return NewEpisode(item: WatchItem(show: show, episode: episode, image: detail.image), date: date)
+                }
+            }
+            for show in vit {
+                group.addTask {
+                    guard let episode = try? await self.vitShow(show, complete: false).episodes.first,
+                          let date = episode.date else { return nil }
+                    return NewEpisode(item: WatchItem(show: show, episode: episode), date: date)
+                }
+            }
+            var found: [NewEpisode] = []
+            for await episode in group { if let episode { found.append(episode) } }
+            return found
+        }
+    }
+
+    /// Every episode of the programme this one belongs to, newest first.
+    public func siblings(of item: WatchItem) async throws -> [WatchItem] {
+        switch item.source {
+        case .show(let show, _, _):
+            let detail = try await episodes(feedID: show.feedID)
+            return detail.episodes.map { WatchItem(show: show, episode: $0, image: detail.image) }
+        case .vit(let show, _):
+            return try await vitShow(show).episodes.map { WatchItem(show: show, episode: $0) }
+        }
+    }
+
     // MARK: Programme guide
 
     public func guideDay(kind: Kind, date: String, force: Bool = false) async throws -> GuideDay {
@@ -115,7 +159,10 @@ public actor KVFService {
 
     /// Episode list for one VIT programme. Pages that carry a single programme and no
     /// list get one synthesized entry so the UI has something to play.
-    public func vitShow(_ show: VitShow, force: Bool = false) async throws -> VitShowDetail {
+    ///
+    /// `complete` follows the page's "more" button to the first episode ever sent.
+    /// Without it only the newest dozen are fetched.
+    public func vitShow(_ show: VitShow, force: Bool = false, complete: Bool = true) async throws -> VitShowDetail {
         if !force, let cached = vitShowCache[show.path], cached.valid(for: Self.episodesTTL) {
             return cached.value
         }
@@ -131,9 +178,47 @@ public actor KVFService {
         }
         guard !episodes.isEmpty else { throw FeedError.layoutChanged("\(show.title)") }
 
-        let detail = VitShowDetail(show: show, episodes: episodes)
-        vitShowCache[show.path] = Cached(value: detail, fetchedAt: Date())
+        var whole = true
+        if let more = parseVitMorePath(html) {
+            whole = false
+            if complete {
+                let (older, reachedEnd) = await olderVitEpisodes(more)
+                let known = Set(episodes.map(\.id))
+                episodes += older.filter { !known.contains($0.id) }
+                whole = reachedEnd
+            }
+        }
+
+        let detail = VitShowDetail(
+            show: show, episodes: episodes, summary: parseVitSummary(html), banner: parseVitBanner(html))
+        // Part of a list would otherwise pass for all of it until the cache expires.
+        if whole { vitShowCache[show.path] = Cached(value: detail, fetchedAt: Date()) }
         return detail
+    }
+
+    /// Everything after the first page, a few pages at a time. Stops at the first page
+    /// that cannot be read, so the list never has a hole in it.
+    private func olderVitEpisodes(_ path: String) async -> (episodes: [VitEpisode], reachedEnd: Bool) {
+        let batch = 4
+        var episodes: [VitEpisode] = []
+
+        for start in stride(from: 1, through: 57, by: batch) {
+            let pages = await withTaskGroup(of: (Int, String?).self) { group in
+                for page in start..<start + batch {
+                    group.addTask { (page, try? await self.fetchText("\(base)\(path)\(page)")) }
+                }
+                var pages: [Int: String] = [:]
+                for await (page, html) in group { pages[page] = html }
+                return pages
+            }
+            for page in start..<start + batch {
+                guard let html = pages[page] else { return (episodes, false) }
+                let known = Set(episodes.map(\.id))
+                episodes += parseVitEpisodes(html).filter { !known.contains($0.id) }
+                if parseVitMorePath(html) == nil { return (episodes, true) }
+            }
+        }
+        return (episodes, true)
     }
 
     /// Resolves the stream for one VIT programme. The URL is assembled from JW Player
@@ -156,10 +241,27 @@ public actor KVFService {
     public func vitShows(force: Bool = false) async throws -> [VitShow] {
         if !force, let cached = vitCache, cached.valid(for: Self.catalogueTTL) { return cached.value }
 
-        let shows = parseVitShows(try await fetchText("\(base)/sjon/vit"))
+        let html = try await fetchText("\(base)/sjon/vit")
+        let shows = parseVitShows(html)
         guard !shows.isEmpty else { throw FeedError.layoutChanged("VIT-skránni") }
 
         vitCache = Cached(value: shows, fetchedAt: Date())
+        vitFront = Array(parseVitPageOrder(html).prefix(6))
         return shows
+    }
+
+    /// The programmes KVF has put first on its VIT page, the one with the newest
+    /// episode first. Any that cannot be read are left out, and only the newest episodes
+    /// of each are included.
+    public func vitFeatured() async throws -> [VitShowDetail] {
+        _ = try await vitShows()
+        let front = vitFront
+        let details = await withTaskGroup(of: VitShowDetail?.self) { group in
+            for show in front { group.addTask { try? await self.vitShow(show, complete: false) } }
+            var details: [VitShowDetail] = []
+            for await detail in group { if let detail { details.append(detail) } }
+            return details
+        }
+        return details.sorted { $0.newestDate > $1.newestDate }
     }
 }

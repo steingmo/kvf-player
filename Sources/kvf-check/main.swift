@@ -149,6 +149,10 @@ check(
 check(
     "before the day starts there is only a next programme",
     tvDay.nowAndNext(at: at(6, 0)).now == nil && tvDay.nowAndNext(at: at(6, 0)).next?.id == tvDay.entries[0].id)
+check("progress runs from one start to the next", tvDay.progress(at: at(9, 28)).map { $0 >= 0 && $0 < 1 } == true)
+check("the last programme has no known end", tvDay.progress(at: at(23, 0)) == nil)
+check("upcoming starts with the next programme", tvDay.upcoming(at: at(9, 28)).map(\.id) == tvDay.entries[4...].map(\.id))
+check("dates are in Faroese", formatDate(ISO8601DateFormatter().date(from: "2017-05-09T12:00:00Z")!) == "9. mai 2017")
 check("nothing follows the last programme", tvDay.nowAndNext(at: at(23, 0)).next == nil)
 check(
     "next reaches past midnight on radio",
@@ -194,6 +198,52 @@ check("catalogue drops shows it cannot name or type", unnamed.isEmpty)
 
 // MARK: VIT
 
+var upNext = WatchHistory()
+let parts = [vitItem("s", "3"), vitItem("s", "2"), vitItem("s", "1")]
+let longAgo = Date(timeIntervalSinceNow: -90 * 24 * 3600)
+func next(_ newest: Date) -> String? { upNext.upNext(showID: "s", among: parts, newest: newest)?.id }
+check("a series that has ended starts from its first part", next(longAgo) == "vit:s?1")
+check("a running programme starts with the newest", next(Date()) == "vit:s?3")
+let talk = Show(feedID: "t", title: "t", kind: .tv)
+let talks = ["2", "1"].map {
+    WatchItem(show: talk, episode: Episode(
+        id: $0, title: $0, date: longAgo, durationSec: 60, description: "",
+        mediaURL: URL(string: "https://kvf.fo")!, kind: .tv), image: nil)
+}
+check("the next episode is the one sent after", episode(after: talks[1], among: talks)?.id == talks[0].id)
+check("nothing follows the latest", episode(after: talks[0], among: talks) == nil)
+do {
+    let now = ISO8601DateFormatter().date(from: "2026-12-29T00:30:00Z")!
+    func new(_ show: String, _ daysAgo: Double) -> NewEpisode {
+        let show = Show(feedID: show, title: show, kind: .tv)
+        return NewEpisode(
+            item: WatchItem(show: show, episode: Episode(
+                id: "e", title: "e", date: nil, durationSec: 60, description: "",
+                mediaURL: URL(string: "https://kvf.fo")!, kind: .tv), image: nil),
+            date: now.addingTimeInterval(-daysAgo * 86400))
+    }
+    var seen = WatchHistory()
+    seen.record(new("seen", 1).item, position: 60, duration: 60)
+    seen.record(new("half", 1).item, position: 40, duration: 100)
+    let row = arrangeNew(
+        favorites: [new("a", 5), new("b", 3), new("old", 20)],
+        others: [new("c", 0), new("b", 3), new("seen", 1), new("half", 1)], history: seen, now: now)
+    check("new episodes: favourites first, newest first, nothing old, seen or twice",
+          row.map(\.item.showTitle) == ["b", "a", "c"])
+    check("recent dates", formatRecentDate(now, now: now) == "í dag"
+        && formatRecentDate(now.addingTimeInterval(-3600), now: now) == "í gjár"
+        && formatRecentDate(now.addingTimeInterval(-3 * 86400), now: now) == "26. desember")
+    let html = #"<h3>Nýggjasta</h3><a href="/sjon/sending/b"><img></a><a href="/sjon/sending/b">B  &amp; b</a><h3>Annað</h3><a href="/sjon/sending/a">A</a>"#
+    let catalogue = ["A", "B & B"].map { Show(feedID: $0, title: $0, kind: .tv) }
+    check("KVF's newest list stops at the next heading", parseNewestShows(html, in: catalogue).map(\.title) == ["B & B"])
+}
+check("outside VIT the newest comes first even when it is old",
+      upNext.upNext(showID: talk.id, among: talks, newest: longAgo)?.title == "2")
+upNext.record(parts[2], position: 599, duration: 600)
+check("then comes the second part", next(longAgo) == "vit:s?2")
+upNext.record(parts[0], position: 60, duration: 600)
+check("half-seen goes before both", next(longAgo) == "vit:s?3")
+
 let vitHTML = """
 <div class="swiper-row">
   <div class="views-field views-field-field-mynd"><a href="/vit/sending/sv/snipp-snapp"><img src="/sites/default/files/styles/news_xtra_large_sjon_front/public/snipp.png?itok=x" /></a></div>
@@ -219,6 +269,19 @@ check("vit backfills art from a later carousel row",
 check("thumbnail rewrite keeps subdirectories",
       kvfThumbnailURL("/sites/default/files/styles/tiny/public/2026-08/a.png?itok=z")?.absoluteString
           == "https://kvf.fo/sites/default/files/styles/news_xtra_xtra_large/public/2026-08/a.png")
+check("the page's own order is kept", parseVitPageOrder(vitHTML).map(\.title) == ["Snipp Snapp", "Anna og Bertha"])
+let vitPage = """
+<div class="pane-node-field-mynd sendinga_mynd_bottom"  ><img src="https://kvf.fo/sites/default/files/styles/news_xtra_xtra_large/public/mumi.png?itok=x" /></div>
+<div class="pane-node-body sendinga_um_bottom"  ><p>Fylg fitta Mumitr&oslash;llinum. </p></div>
+"""
+check("more episodes are found through the pager",
+      parseVitMorePath(#"<li class="pager-next"><a href="/vit/sending/sv/x?sid=1&amp;page=1">Fleiri</a></li>"#)
+          == "/vit/sending/sv/x?sid=1&page=" && parseVitMorePath("<ul></ul>") == nil)
+check("vit summary", parseVitSummary(vitPage).hasPrefix("Fylg fitta Mumitr"))
+check("vit banner is the original", parseVitBanner(vitPage)?.absoluteString == "https://kvf.fo/sites/default/files/mumi.png")
+check("card images use the sized derivative",
+      kvfCardImageURL(URL(string: "https://kvf.fo/sites/default/files/a.png")!).absoluteString
+          == "https://kvf.fo/sites/default/files/styles/news_xtra_xtra_large/public/a.png")
 check("vit falls back to anchors without carousel markup",
       parseVitShows(#"<a href="/vit/sending/sv/x">Ein</a>"#).count == 1)
 
@@ -383,6 +446,30 @@ if CommandLine.arguments.contains("--live") {
         let vit = try await KVFService.shared.vitShows()
         check("VIT list parses", !vit.isEmpty)
         print("     \(vit.count) VIT shows")
+
+        let featured = try await KVFService.shared.vitFeatured()
+        check("VIT front page has a programme with text and artwork",
+              featured.contains { !$0.summary.isEmpty && $0.banner != nil })
+        for detail in featured {
+            print("     \(detail.show.title): \(detail.episodes.first?.date.map(formatDate) ?? "-"), \(detail.summary.prefix(60)), \(detail.banner?.lastPathComponent ?? "-")")
+        }
+
+        // A programme with more episodes than fit on one page.
+        let long = VitShow(path: "/vit/sending/sv/jolakongur", title: "Jólakongur")
+        let began = Date()
+        let parts = try await KVFService.shared.vitShow(long).episodes
+        check("every episode is listed, not just the first page", parts.count > 12 && Set(parts.map(\.id)).count == parts.count)
+        print("     \(parts.count) episodes, \(parts.last?.title ?? "-") last, \(Int(Date().timeIntervalSince(began) * 1000)) ms")
+
+        let newest = try await KVFService.shared.newestShows()
+        let started = Date()
+        let new = await KVFService.shared.newestEpisodes(of: newest, vit: [])
+        check("KVF's newest programmes have episodes", !new.isEmpty)
+        for episode in arrangeNew(favorites: [], others: new, history: WatchHistory(), now: Date()) {
+            print("     \(formatRecentDate(episode.date)): \(episode.item.showTitle) / \(episode.item.title)")
+        }
+        print("     \(newest.count) listed, \(new.count) read, \(Int(Date().timeIntervalSince(started) * 1000)) ms; left out: "
+            + new.filter { !isRecent($0.date) }.map { "\($0.item.showTitle) \(formatDate($0.date))" }.joined(separator: ", "))
 
         // VIT has no feed: prove the assembled stream URL really resolves to a playlist.
         if let show = vit.first {

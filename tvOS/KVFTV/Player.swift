@@ -9,6 +9,8 @@ import TVServices
 final class StreamPlayer {
     enum Phase: Equatable {
         case loading, ready
+        /// Played to the end; never for live.
+        case ended
         /// `code` is for bug reports; the viewer reads the message.
         case failed(message: String, code: String)
     }
@@ -18,6 +20,7 @@ final class StreamPlayer {
 
     @ObservationIgnored private var live = false
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
+    @ObservationIgnored private var failObserver: NSObjectProtocol?
     @ObservationIgnored private var endObserver: NSObjectProtocol?
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var timeout: Task<Void, Never>?
@@ -35,11 +38,16 @@ final class StreamPlayer {
         statusObservation = item.observe(\.status) { [weak self] item, _ in
             Task { @MainActor in await self?.statusChanged(item, start: start, onProgress: onProgress) }
         }
-        endObserver = NotificationCenter.default.addObserver(
+        failObserver = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main
         ) { [weak self] note in
             let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             Task { @MainActor in self?.fail(error, item: item) }
+        }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.finish(item) }
         }
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 10, preferredTimescale: 1), queue: .main
@@ -64,12 +72,21 @@ final class StreamPlayer {
         report = nil
         timeout?.cancel()
         statusObservation = nil
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        for observer in [failObserver, endObserver].compactMap(\.self) {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        failObserver = nil
         endObserver = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
+    }
+
+    private func finish(_ item: AVPlayerItem) {
+        guard !live, player.currentItem === item else { return }
+        stop()
+        phase = .ended
     }
 
     private func statusChanged(
@@ -122,13 +139,36 @@ struct PlayerScreen: View {
     @State private var stream = StreamPlayer()
     @State private var paused = false
     @State private var attempt = 0
+    /// The episode that took over when the one before it ended.
+    @State private var following: WatchItem?
+    /// What to offer now that the episode is over.
+    @State private var offered: WatchItem?
+    /// Episodes started without anyone touching the remote.
+    @State private var unattended = 0
     @Environment(\.dismiss) private var dismiss
+
+    /// Then it asks instead of carrying on, so a child, or an empty room, is not left
+    /// with endless television.
+    private static let maxUnattended = 3
+
+    private var current: Playable { following.map { .watch($0, fromStart: false) } ?? playable }
 
     var body: some View {
         Group {
             if case .failed(let message, let code) = stream.phase {
                 failure(message, code)
-            } else if case .live(let channel) = playable, channel.kind == .radio {
+            } else if stream.phase == .ended {
+                if let offered {
+                    NextEpisode(item: offered, countsDown: unattended < Self.maxUnattended) { chosen in
+                        unattended = chosen ? 0 : unattended + 1
+                        play(offered)
+                    } decline: {
+                        dismiss()
+                    }
+                } else {
+                    ProgressView()
+                }
+            } else if case .live(let channel) = current, channel.kind == .radio {
                 radio(channel)
             } else if stream.phase == .loading {
                 ProgressView()
@@ -139,7 +179,8 @@ struct PlayerScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // A full-screen cover is see-through on tvOS unless it brings its own backdrop.
         .background(Color.black.ignoresSafeArea())
-        .task(id: attempt) { await start() }
+        .task(id: "\(current.id) \(attempt)") { await start() }
+        .task(id: stream.phase) { if stream.phase == .ended { await offerNext() } }
         .onDisappear {
             stream.stop()
             TVTopShelfContentProvider.topShelfContentDidChange()
@@ -147,9 +188,24 @@ struct PlayerScreen: View {
         .onExitCommand { dismiss() }
     }
 
+    private func offerNext() async {
+        guard case .watch(let item, _) = current,
+              let siblings = try? await KVFService.shared.siblings(of: item),
+              let next = episode(after: item, among: siblings)
+        else { return dismiss() }
+        offered = next
+    }
+
+    private func play(_ item: WatchItem) {
+        stream.beginLoading()
+        offered = nil
+        attempt = 0
+        following = item
+    }
+
     private func start() async {
         paused = false
-        switch playable {
+        switch current {
         case .live(let channel):
             stream.load(channel.url, live: true)
         case .watch(let item, let fromStart):
@@ -196,7 +252,7 @@ struct PlayerScreen: View {
     }
 
     private var name: String {
-        switch playable {
+        switch current {
         case .watch(let item, _): "»\(item.title)«"
         case .live(let channel): channel.name
         }
@@ -245,6 +301,59 @@ struct PlayerScreen: View {
         } else {
             stream.stop()
             paused = true
+        }
+    }
+}
+
+/// Shown when an episode has ended: the next one, which starts by itself.
+private struct NextEpisode: View {
+    let item: WatchItem
+    let countsDown: Bool
+    /// True if the viewer chose it, false if the time ran out.
+    let play: (Bool) -> Void
+    let decline: () -> Void
+
+    @State private var secondsLeft = 10
+    @FocusState private var playFocused: Bool
+
+    var body: some View {
+        HStack(spacing: 80) {
+            Color(white: 0.16)
+                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                .overlay {
+                    CachedImage(url: item.image.map(kvfCardImageURL)) {
+                        Image(systemName: item.isVit ? vitSymbol : showSymbol).font(.system(size: 60, weight: .light))
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 28))
+                .frame(width: 760)
+            VStack(alignment: .leading, spacing: 20) {
+                Text(countsDown ? "Næsti partur um \(secondsLeft) sekund" : "Vilt tú hyggja víðari?")
+                    .font(.system(size: 34, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                Text(item.title).font(.system(size: 60, weight: .heavy)).lineLimit(3).minimumScaleFactor(0.6)
+                if item.title != item.showTitle {
+                    Text(item.showTitle).font(.system(size: 30)).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 30) {
+                    Button { play(true) } label: { Label("Spæl nú", systemImage: "play.fill") }
+                        .focused($playFocused)
+                    Button("Nei takk", action: decline)
+                }
+                .padding(.top, 20)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 90)
+        .task {
+            playFocused = true
+            guard countsDown else { return }
+            while secondsLeft > 0 {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                secondsLeft -= 1
+            }
+            play(false)
         }
     }
 }
