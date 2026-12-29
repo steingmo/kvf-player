@@ -44,6 +44,7 @@ final class Playback {
     @ObservationIgnored private var viewers = 0
     @ObservationIgnored private var settingObservations: [NSKeyValueObservation] = []
     @ObservationIgnored private var itemObservation: NSKeyValueObservation?
+    @ObservationIgnored private var timeout: Task<Void, Never>?
 
     private init() {
         let defaults = UserDefaults.standard
@@ -91,16 +92,19 @@ final class Playback {
             player.play()
             return
         }
-        load(url)
+        currentURL = url
+        load(mediaAddresses(for: url))
     }
 
     func retry() {
         guard let url = currentURL else { return }
-        load(url)
+        load(mediaAddresses(for: url))
     }
 
-    private func load(_ url: URL) {
-        currentURL = url
+    /// Plays the first of the addresses that answers.
+    private func load(_ urls: [URL]) {
+        guard let url = urls.first else { return }
+        let rest = Array(urls.dropFirst())
         failure = nil
         loading = true
 
@@ -111,28 +115,52 @@ final class Playback {
         let item = AVPlayerItem(url: url)
         itemObservation = item.observe(\.status) { item, _ in
             Task { @MainActor in
-                guard Playback.shared.currentURL == url else { return }
+                guard Playback.shared.player.currentItem === item else { return }
                 switch item.status {
                 case .readyToPlay:
+                    Playback.shared.timeout?.cancel()
                     Playback.shared.loading = false
                     Playback.shared.publishNowPlaying()
                 case .failed:
-                    Playback.shared.loading = false
-                    Playback.shared.failure =
+                    Playback.shared.giveUp(
+                        rest,
                         item.error?.localizedDescription
-                        ?? "Streymurin er ikki tøkur. Kann vera bert í Føroyum ella ikki í send."
+                            ?? "Streymurin er ikki tøkur. Kann vera bert í Føroyum ella ikki í send.")
                 default:
                     break
                 }
             }
         }
+        timeout?.cancel()
+        timeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(rest.isEmpty ? 25 : 10))
+            guard !Task.isCancelled else { return }
+            self?.giveUp(rest, "Ambætarin svarar ikki. Royn aftur um eina løtu.")
+        }
+        dropItem()
         player.replaceCurrentItem(with: item)
         player.play()
     }
 
-    private func stop() {
-        player.pause()
+    /// On to the next address, or tell the viewer when there is none.
+    private func giveUp(_ rest: [URL], _ message: String) {
+        guard rest.isEmpty else { return load(rest) }
+        timeout?.cancel()
+        dropItem()
+        loading = false
+        failure = message
+    }
+
+    private func dropItem() {
+        // One that never answered would otherwise hold up whatever is played next.
+        player.currentItem?.asset.cancelLoading()
         player.replaceCurrentItem(with: nil)
+    }
+
+    private func stop() {
+        timeout?.cancel()
+        player.pause()
+        dropItem()
         currentURL = nil
         loading = false
         failure = nil
