@@ -19,6 +19,8 @@ final class StreamPlayer {
     private(set) var phase: Phase = .loading
 
     @ObservationIgnored private var live = false
+    /// Starts over with the next address, while there is one.
+    @ObservationIgnored private var tryNext: (() -> Void)?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
     @ObservationIgnored private var failObserver: NSObjectProtocol?
     @ObservationIgnored private var endObserver: NSObjectProtocol?
@@ -28,11 +30,22 @@ final class StreamPlayer {
     /// seek lands is never saved as the position.
     @ObservationIgnored private var report: ((Double, Double) -> Void)?
 
-    func load(_ url: URL, live: Bool, from start: Double = 0, onProgress: ((Double, Double) -> Void)? = nil) {
+    /// Plays the first of the addresses that answers.
+    func load(
+        _ urls: [URL], live: Bool, sound: Bool, from start: Double = 0, onProgress: ((Double, Double) -> Void)? = nil
+    ) {
         stop()
         self.live = live
         phase = .loading
-        try? AVAudioSession.sharedInstance().setCategory(.playback)
+        guard let url = urls.first else { return fail(URLError(.badURL)) }
+        let rest = Array(urls.dropFirst())
+        tryNext = rest.isEmpty ? nil : { [weak self] in
+            self?.load(rest, live: live, sound: sound, from: start, onProgress: onProgress)
+        }
+        // Radio goes where the viewer sends their music and podcasts, with the AirPlay
+        // button. Everything with a picture stays with the television.
+        try? AVAudioSession.sharedInstance().setCategory(
+            .playback, mode: .default, policy: sound ? .longFormAudio : .default)
 
         let item = AVPlayerItem(url: url)
         statusObservation = item.observe(\.status) { [weak self] item, _ in
@@ -55,7 +68,7 @@ final class StreamPlayer {
             Task { @MainActor in self?.reportProgress() }
         }
         timeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(25))
+            try? await Task.sleep(for: .seconds(rest.isEmpty ? 25 : 10))
             guard !Task.isCancelled, let self, self.phase == .loading else { return }
             self.fail(URLError(.timedOut), item: item)
         }
@@ -66,6 +79,12 @@ final class StreamPlayer {
 
     var position: Double { player.currentTime().seconds.finite }
     var length: Double { (player.currentItem?.duration.seconds ?? 0).finite }
+
+    /// Rather than waiting for data, or paused.
+    var isPlaying: Bool { player.timeControlStatus == .playing }
+
+    /// Also when it was not by our doing, as when an AirPlay speaker goes away.
+    var isPaused: Bool { phase == .ready && player.currentItem != nil && player.timeControlStatus == .paused }
 
     func skip(_ seconds: Double) {
         guard phase == .ready, length > 0 else { return }
@@ -82,6 +101,7 @@ final class StreamPlayer {
     func stop() {
         reportProgress()
         report = nil
+        tryNext = nil
         timeout?.cancel()
         statusObservation = nil
         for observer in [failObserver, endObserver].compactMap(\.self) {
@@ -92,6 +112,8 @@ final class StreamPlayer {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         player.pause()
+        // One that never answered would otherwise hold up whatever is played next.
+        player.currentItem?.asset.cancelLoading()
         player.replaceCurrentItem(with: nil)
     }
 
@@ -117,6 +139,7 @@ final class StreamPlayer {
                 guard player.currentItem === item else { return }
             }
             report = onProgress
+            tryNext = nil
             phase = .ready
             player.play()
         case .failed:
@@ -128,6 +151,7 @@ final class StreamPlayer {
 
     private func fail(_ error: Error?, item: AVPlayerItem?) {
         guard item == nil || player.currentItem === item else { return }
+        if let tryNext { return tryNext() }
         let event = item?.errorLog()?.events.last
         let failure = Failure(error, logComment: event?.errorComment)
         let nsError = error as NSError?
@@ -160,6 +184,10 @@ struct PlayerScreen: View {
     @State private var following: WatchItem?
     /// What to offer now that the episode is over.
     @State private var offered: WatchItem?
+    /// Whether the sleep timer has stopped it.
+    @State private var asleep = false
+    @State private var sleep = SleepTimer.shared
+    @State private var child = ChildMode.shared
     /// Episodes started without anyone touching the remote.
     @State private var unattended = 0
     @Environment(\.dismiss) private var dismiss
@@ -172,7 +200,11 @@ struct PlayerScreen: View {
 
     var body: some View {
         Group {
-            if case .failed(let message, let code) = stream.phase {
+            if child.lock.timeIsUp {
+                TimeUpScreen { attempt += 1 }
+            } else if asleep {
+                AsleepScreen(resume: wake)
+            } else if case .failed(let message, let code) = stream.phase {
                 failure(message, code)
             } else if stream.phase == .ended {
                 if let offered {
@@ -193,19 +225,68 @@ struct PlayerScreen: View {
             } else if stream.phase == .loading {
                 ProgressView()
             } else {
-                VideoPlayer(player: stream.player).ignoresSafeArea()
+                VideoScreen(
+                    player: stream.player, live: isLive, choice: sleep.choice, minutesLeft: sleep.minutesLeft
+                )
+                .ignoresSafeArea()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // A full-screen cover is see-through on tvOS unless it brings its own backdrop.
         .background(Color.black.ignoresSafeArea())
         .task(id: "\(current.id) \(attempt)") { await start() }
-        .task(id: stream.phase) { if stream.phase == .ended { await offerNext() } }
+        .task(id: stream.phase) { if stream.phase == .ended { await ended() } }
+        .task { await keepTime() }
         .onDisappear {
             stream.stop()
+            if sleep.choice == .afterEpisode { sleep.choose(.off) }
             TVTopShelfContentProvider.topShelfContentDidChange()
         }
         .onExitCommand { dismiss() }
+    }
+
+    private var isSound: Bool {
+        switch current {
+        case .live(let channel): channel.kind == .radio
+        case .watch(let item, _): item.isAudio
+        }
+    }
+
+    private var isLive: Bool { if case .live = current { true } else { false } }
+
+    /// Once a second: what the child's limit and the sleep timer have left, fading the
+    /// sound for the last half minute of either.
+    private func keepTime() async {
+        sleep.dropIfOver()
+        while true {
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            if stream.isPlaying { child.played(1) }
+            sleep.update()
+            if isSound, stream.isPaused { paused = true }
+            if child.lock.timeIsUp {
+                if stream.phase != .ended { stream.stop() }
+            } else if let left = sleep.secondsLeft, left <= 0 {
+                sleep.choose(.off)
+                stream.stop()
+                asleep = true
+            }
+            let left = min(child.left ?? .infinity, sleep.secondsLeft ?? .infinity)
+            stream.player.volume = Float(min(1, max(0, left / 30)))
+        }
+    }
+
+    private func ended() async {
+        if sleep.choice == .afterEpisode {
+            sleep.choose(.off)
+            asleep = true
+        } else {
+            await offerNext()
+        }
+    }
+
+    private func wake() {
+        asleep = false
+        if stream.phase == .ended { Task { await offerNext() } } else { attempt += 1 }
     }
 
     private func offerNext() async {
@@ -225,18 +306,19 @@ struct PlayerScreen: View {
 
     private func start() async {
         paused = false
+        guard !child.lock.timeIsUp else { return }
         switch current {
         case .live(let channel):
-            stream.load(channel.url, live: true)
+            stream.load([channel.url], live: true, sound: channel.kind == .radio)
         case .watch(let item, let fromStart):
             stream.beginLoading()
             do {
-                let url = try await streamURL(for: item)
+                let urls = try await streamURLs(for: item)
                 guard !Task.isCancelled else { return }
                 // A retry carries on from where it broke, even if this began from the start.
                 let resume = !fromStart || attempt > 0
                 stream.load(
-                    url, live: false,
+                    urls, live: false, sound: item.isAudio,
                     from: resume ? WatchProgress.shared.item(id: item.id)?.position ?? 0 : 0
                 ) { position, duration in
                     WatchProgress.shared.record(item, position: position, duration: duration)
@@ -248,10 +330,10 @@ struct PlayerScreen: View {
         }
     }
 
-    private func streamURL(for item: WatchItem) async throws -> URL {
+    private func streamURLs(for item: WatchItem) async throws -> [URL] {
         switch item.source {
-        case .show(_, _, let mediaURL): mediaURL
-        case .vit(let show, let sid): try await KVFService.shared.vitStream(path: show.path, sid: sid).url
+        case .show(_, _, let mediaURL): mediaAddresses(for: mediaURL)
+        case .vit(let show, let sid): [try await KVFService.shared.vitStream(path: show.path, sid: sid).url]
         }
     }
 

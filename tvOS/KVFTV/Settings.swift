@@ -14,6 +14,7 @@ extension AppTab {
         case .favorites: "Yndis"
         case .search: "Leita"
         case .settings: "Stillingar"
+        case .lock: "Læst"
         }
     }
 
@@ -27,6 +28,7 @@ extension AppTab {
         case .favorites: "heart"
         case .search: "magnifyingglass"
         case .settings: "gearshape"
+        case .lock: "lock.fill"
         }
     }
 }
@@ -40,6 +42,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 60) {
                 looks
                 pages
+                ChildModeSettings()
             }
             .frame(width: 1100, alignment: .leading)
             .padding(.vertical, 40)

@@ -2,8 +2,9 @@ import Foundation
 import KVFKit
 import Observation
 import SwiftUI
+import TVServices
 
-enum AppTab: String, Codable { case home, vit, shows, radio, live, favorites, search, settings }
+enum AppTab: String, Codable { case home, vit, shows, radio, live, favorites, search, settings, lock }
 
 /// The order the viewer wants the tabs in. The first one is what the app opens on.
 /// Search and settings are not part of it: they have fixed places. Each look has its
@@ -67,7 +68,7 @@ enum Playable: Identifiable {
 final class Router {
     static let shared = Router()
 
-    var tab: AppTab = TabOrder.shared.tabs[0]
+    var tab: AppTab = Router.startPage
     /// Both kinds of programme.
     var homePath = NavigationPath()
     var favoritesPath = NavigationPath()
@@ -80,11 +81,32 @@ final class Router {
     /// What Back does once there is nothing further back on the page: return to the
     /// start page, and only from there, where this is nil, leave the app.
     var backToStart: (() -> Void)? {
-        let start = TabOrder.shared.tabs[0]
+        let start = Self.startPage
         return tab == start ? nil : { self.tab = start }
     }
 
+    private static var startPage: AppTab { ChildMode.shared.isOn ? .vit : TabOrder.shared.tabs[0] }
+
+    func enterChildMode() {
+        ChildMode.shared.change { $0.turnOn() }
+        modeChanged()
+    }
+
+    func leaveChildMode() {
+        ChildMode.shared.change { $0.turnOff() }
+        modeChanged()
+    }
+
+    private func modeChanged() {
+        homePath = NavigationPath()
+        favoritesPath = NavigationPath()
+        (vitPath, showPath, radioPath, livePath) = ([], [], [], [])
+        tab = Self.startPage
+        TVTopShelfContentProvider.topShelfContentDidChange()
+    }
+
     func open(_ show: Show) {
+        guard !ChildMode.shared.isOn else { return }
         switch show.kind {
         case .tv: (tab, showPath) = (.shows, [show])
         case .radio: (tab, radioPath) = (.radio, [show])
@@ -100,7 +122,9 @@ final class Router {
         guard let link = TopShelfLink(url: url) else { return }
         switch link {
         case .play(let id):
-            guard let item = WatchProgress.shared.item(id: id) ?? NewEpisodes.shared.item(id: id) else { return }
+            guard let item = WatchProgress.shared.item(id: id) ?? NewEpisodes.shared.item(id: id),
+                  // The Top Shelf may be showing what was there before.
+                  item.isVit || !ChildMode.shared.isOn else { return }
             playing = .watch(item, fromStart: false)
         case .show(let id):
             playing = nil

@@ -8,12 +8,14 @@ struct SearchView: View {
     @State private var failure: String?
     @State private var loading = true
 
+    private var onlyVit: Bool { ChildMode.shared.isOn }
+
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 40), count: 4)
 
     var body: some View {
         NavigationStack {
             ScrollView { results.padding(.horizontal, 80).padding(.vertical, 40) }
-                .searchable(text: $query, prompt: "Leita í VIT, Sjón og Ljóð")
+                .searchable(text: $query, prompt: onlyVit ? "Leita í VIT" : "Leita í VIT, Sjón og Ljóð")
                 .navigationDestination(for: VitShow.self) { VitShowView(show: $0) }
                 .navigationDestination(for: Show.self) { ShowView(show: $0) }
         }
@@ -70,6 +72,12 @@ struct SearchView: View {
         loading = true
         failure = nil
         async let vitLoad = KVFService.shared.vitShows()
+        guard !onlyVit else {
+            do { vit = try await vitLoad } catch { failure = loadFailureMessage(error) }
+            shows = []
+            loading = false
+            return
+        }
         async let showLoad = KVFService.shared.catalogue()
         do { vit = try await vitLoad } catch { failure = loadFailureMessage(error) }
         do { shows = try await showLoad } catch { failure = loadFailureMessage(error) }

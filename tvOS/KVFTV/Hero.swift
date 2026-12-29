@@ -10,6 +10,9 @@ struct HeroBackdrop: View {
     var look = Look.classic
     /// Known to have its title written on it, so there is no need to look for one.
     var titled = false
+    /// Whether to look for a title in the picture. The simple look writes across it and
+    /// always does; the other one writes mostly beside it.
+    var checksTitle = false
 
     /// The simple look fills the screen.
     private var height: CGFloat { look == .simple ? 1080 : 860 }
@@ -54,8 +57,7 @@ struct HeroBackdrop: View {
         .task(id: url) {
             guard let url else { return image = nil }
             let loaded = await ImageLoader.shared.image(for: url)
-            // The simple look writes across the picture; the other one beside it.
-            let hasTitle = look == .simple ? (titled ? true : await ImageLoader.shared.hasTitle(url)) : false
+            let hasTitle = look == .simple || checksTitle ? (titled ? true : await ImageLoader.shared.hasTitle(url)) : false
             guard !Task.isCancelled else { return }
             withAnimation(.easeIn(duration: 0.3)) {
                 image = loaded
@@ -112,6 +114,7 @@ struct HeroPage<Buttons: View, Content: View>: View {
     /// loads nothing can hold focus, and it does not come back by itself. Not for a
     /// tab's own page, which would take it from the tab bar.
     var takesFocus = true
+    var checksTitle = false
     /// The buttons after the play button.
     @ViewBuilder let buttons: () -> Buttons
     @ViewBuilder let content: () -> Content
@@ -152,7 +155,7 @@ struct HeroPage<Buttons: View, Content: View>: View {
             .padding(.horizontal, 90)
             .padding(.top, 120)
             .padding(.bottom, 80)
-            .background(alignment: .top) { HeroBackdrop(url: image) }
+            .background(alignment: .top) { HeroBackdrop(url: image, checksTitle: checksTitle) }
         }
         .task { if takesFocus { playFocused = true } }
         .scrollClipDisabled()

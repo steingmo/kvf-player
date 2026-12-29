@@ -36,19 +36,26 @@ final class FeaturedShows {
     func loadVit() async {
         let turn = ListAge.shared.turn
         guard vit.isEmpty || vitTurn != turn else { return }
-        let details = (try? await KVFService.shared.vitFeatured()) ?? []
+        // The programme of the day, and then what KVF has put first.
+        let today = await DailyShow.shared.find(isFit: canOpenPage)
+        let details = ((try? await KVFService.shared.vitFeatured()) ?? []).filter { $0.show != today?.show }
         let found = await Self.collect(details) { detail in
             guard let banner = detail.banner, await fillsScreen(banner) else { return nil }
             // Now with every episode, since play may start from the first.
             let whole = (try? await KVFService.shared.vitShow(detail.show)) ?? detail
-            return Featured(
-                show: .vit(detail.show), image: banner,
-                caption: "VIT" + (whole.episodes.count > 1 ? " · \(whole.episodes.count) partar" : ""),
-                items: whole.episodes.map { WatchItem(show: detail.show, episode: $0) },
-                newest: whole.episodes.first?.date)
+            return Self.feature(whole, image: banner)
         }
+        let all = [today.flatMap { today in today.banner.map { Self.feature(today, image: $0) } }].compactMap(\.self) + found
         // Those from before are better than none.
-        if !found.isEmpty { (vit, vitTurn) = (found, turn) }
+        if !all.isEmpty { (vit, vitTurn) = (Array(all.prefix(Self.count)), turn) }
+    }
+
+    nonisolated private static func feature(_ detail: VitShowDetail, image: URL) -> Featured {
+        Featured(
+            show: .vit(detail.show), image: image,
+            caption: "VIT" + (detail.episodes.count > 1 ? " · \(detail.episodes.count) partar" : ""),
+            items: detail.episodes.map { WatchItem(show: detail.show, episode: $0) },
+            newest: detail.episodes.first?.date)
     }
 
     func loadShows() async {
@@ -107,6 +114,12 @@ final class FeaturedShows {
             return Array(ordered.prefix(count))
         }
     }
+}
+
+/// Has a description, and a picture good enough to fill the screen.
+@Sendable func canOpenPage(_ detail: VitShowDetail) async -> Bool {
+    guard !detail.summary.isEmpty, let banner = detail.banner else { return false }
+    return await fillsScreen(banner)
 }
 
 private func fillsScreen(_ url: URL) async -> Bool {

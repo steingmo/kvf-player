@@ -41,6 +41,66 @@ check("a finished episode leaves the row", history.finished == ["vit:a?2"] && !h
 let decoded = try JSONDecoder().decode(WatchHistory.self, from: JSONEncoder().encode(history))
 check("history survives being stored", decoded.items == history.items && decoded.finished == history.finished)
 
+// MARK: child lock
+
+var lock = ChildLock()
+lock.turnOn()
+check("child mode needs a code first", !lock.isOn)
+lock.code = "1234"
+lock.limit = 30
+lock.turnOn()
+lock.played(29 * 60)
+check("there is time left before the limit", lock.isOn && !lock.timeIsUp && lock.left == 60)
+let storedLock = try JSONDecoder().decode(ChildLock.self, from: JSONEncoder().encode(lock))
+check("the time used survives a restart", storedLock == lock)
+lock.played(90)
+check("the time is up at the limit", lock.timeIsUp && lock.left == 0)
+lock.allow(minutes: 15)
+check("more time can be allowed, and the usual limit stays", !lock.timeIsUp && lock.left == 900 && lock.limit == 30)
+lock.allow(minutes: 15)
+check("allowing more adds to what is left", lock.left == 1800)
+lock.allow(minutes: nil)
+lock.played(9999)
+check("without a limit the time is never up", !lock.timeIsUp)
+lock.turnOff()
+check("turning it off keeps the code", !lock.isOn && !lock.timeIsUp && lock.code == "1234")
+
+// MARK: media addresses
+
+func addresses(_ path: String) -> [String] {
+    mediaAddresses(for: URL(string: "https://vod.kringvarp.fo:8081/podcast/" + path)!).map(\.absoluteString)
+}
+let smil = "https://vod.kringvarp.fo/redirect/video/_definst_/smil:smil/video/"
+check("television plays the stream first", addresses("video/2025/3_TRONDUR_KARI_TV.480.mp4").first == smil + "3_TRONDUR_KARI_TV.smil?type=m3u8")
+check("and the file if that fails", addresses("video/2025/3_TRONDUR_KARI_TV.480.mp4").last?.hasSuffix("KARI_TV.480.mp4") == true)
+check("a file with no size in its name", addresses("video/2013/ASE00486.mp4").first == smil + "ASE00486.smil?type=m3u8")
+check("spaces around the name are left out", addresses("video/2026/%20BTA%20%20.480.mp4").first == smil + "BTA.smil?type=m3u8")
+check("spaces inside it are kept", addresses("video/2026/A%20B.480.mp4").first == smil + "A%20B.smil?type=m3u8")
+check("radio plays the file first", addresses("audio/2026/1830644.high.m4a").first?.hasSuffix(".high.m4a") == true)
+check("radio has a stream to fall back on", addresses("audio/2026/1830644.high.m4a").last?.contains("audio/1830644.smil") == true)
+check("other addresses are left alone", mediaAddresses(for: URL(string: "https://example.com/a.mp4")!).count == 1)
+
+// MARK: programme of the day
+
+let dailyShows = ["Mumi", "Bláa", "Suma", "Jólakongur"].map { VitShow(path: $0, title: $0) }
+var pick = DailyPick()
+var picked: [String] = []
+for day in 1...3 {
+    let day = "2026-06-0\(day)"
+    let show = pick.candidates(among: dailyShows, day: day)[0]
+    pick.choose(show, day: day)
+    picked.append(show.id)
+    check("the day keeps its programme", pick.candidates(among: dailyShows, day: day).first == show)
+}
+check("each has its turn before any comes again", Set(picked).count == 3)
+check("no Christmas in June", !picked.contains("Jólakongur") && pick.candidates(among: dailyShows, day: "2026-06-04").isEmpty)
+check("Christmas in December", pick.candidates(among: dailyShows, day: "2026-12-29").map(\.id) == ["Jólakongur"])
+pick.startOver()
+let again = pick.candidates(among: dailyShows, day: "2026-06-04").map(\.id)
+check("starting over leaves out yesterday's", again.count == 2 && !again.contains(picked[2]))
+pick.reject(dailyShows.first { $0.id == again[0] }!)
+check("one that is not fit is passed over", pick.candidates(among: dailyShows, day: "2026-06-04").map(\.id) == [again[1]])
+
 // MARK: failures
 
 let wrapped = NSError(domain: "AVFoundationErrorDomain", code: -11800, userInfo: [

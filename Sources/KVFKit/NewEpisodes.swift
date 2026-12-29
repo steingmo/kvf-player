@@ -70,10 +70,12 @@ public final class NewEpisodes {
     private init() {
         reload()
         savedRadio = Storage.load(Self.radioKey) ?? Saved()
-        savedVit = Storage.load(Self.vitKey) ?? SavedVit()
     }
 
-    public func reload() { saved = Storage.load(Self.key) ?? Saved() }
+    public func reload() {
+        saved = Storage.load(Self.key) ?? Saved()
+        savedVit = Storage.load(Self.vitKey) ?? SavedVit()
+    }
 
     public var episodes: [NewEpisode] {
         arrangeNew(favorites: saved.favorites, others: saved.others, history: WatchProgress.shared.history)
@@ -135,7 +137,7 @@ public final class NewEpisodes {
     /// Also what has left the row since the Top Shelf was drawn.
     public func item(id: String) -> WatchItem? {
         reload()
-        return (saved.favorites + saved.others).first { $0.id == id }?.item
+        return (saved.favorites + saved.others + savedVit.episodes).first { $0.id == id }?.item
     }
 
     public func refresh() async {

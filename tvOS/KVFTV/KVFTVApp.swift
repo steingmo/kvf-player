@@ -1,3 +1,4 @@
+import KVFKit
 import SwiftUI
 
 @main
@@ -23,7 +24,7 @@ struct RootView: View {
 
         Pages(look: look)
             // Built anew, rather than one look's pages turning into the other's.
-            .id(look)
+            .id("\(look) \(ChildMode.shared.isOn)")
             .fullScreenCover(item: $router.playing) { playable in
                 // Keyed, so opening something else from the Top Shelf replaces the player.
                 PlayerScreen(playable: playable).id(playable.id)
@@ -69,7 +70,8 @@ private struct Pages: View {
     }
 
     private var tabs: [AppTab] {
-        switch look {
+        if ChildMode.shared.isOn { return look == .classic ? [.vit, .search, .lock] : [.search, .vit, .lock] }
+        return switch look {
         case .classic: order.tabs + [.search, .settings]
         case .simple: [.search] + order.tabs + [.settings]
         }
@@ -89,6 +91,7 @@ private struct Pages: View {
         switch (tab, look) {
         case (.search, _): SearchView()
         case (.settings, _): SettingsView()
+        case (.lock, _): LockedView()
         case (.vit, .classic): VitBrowseView()
         case (.live, .classic): LiveBrowseView()
         case (.vit, .simple): SimpleVitView()

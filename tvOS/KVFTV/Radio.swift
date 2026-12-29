@@ -1,3 +1,4 @@
+import AVKit
 import KVFKit
 import SwiftUI
 
@@ -15,6 +16,7 @@ struct SoundScreen<Art: View, Details: View, Backdrop: View>: View {
     let name: String
     let state: SoundState
     let toggle: () -> Void
+    var live = false
     /// The buttons on either side of play/pause.
     var before: [Control] = []
     var after: [Control] = []
@@ -28,6 +30,8 @@ struct SoundScreen<Art: View, Details: View, Backdrop: View>: View {
     @State private var resting = false
     @State private var touches = 0
     @State private var nudge = CGSize.zero
+    @State private var sleep = SleepTimer.shared
+    @State private var choosingSleep = false
     @FocusState private var focus: String?
 
     var body: some View {
@@ -110,6 +114,38 @@ struct SoundScreen<Art: View, Details: View, Backdrop: View>: View {
     /// Always there, if not always seen: with nothing to focus, the remote's play/pause
     /// and back presses never reach this view.
     private var controls: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            mainControls.fixedSize().focusSection()
+            // A row of their own when there is no room beside the others.
+            if !before.isEmpty {
+                // Full width, so pressing down from any button above lands here.
+                HStack(spacing: 20) { extras }.frame(maxWidth: .infinity, alignment: .leading).focusSection()
+            }
+        }
+        .confirmationDialog("Svøvntíð", isPresented: $choosingSleep, titleVisibility: .visible) {
+            ForEach(SleepTimer.choices(live: live), id: \.self) { choice in
+                Button(choice == sleep.choice ? "\(choice.title) ✓" : choice.title) { sleep.choose(choice) }
+            }
+            Button("Aftur", role: .cancel) {}
+        }
+        .lineLimit(1)
+        .opacity(resting ? 0.011 : 1)
+    }
+
+    @ViewBuilder private var extras: some View {
+        Button { press { choosingSleep = true } } label: {
+            HStack(spacing: 12) {
+                Image(systemName: sleep.choice == .off ? "moon" : "moon.fill")
+                if let minutes = sleep.minutesLeft { Text("\(minutes) min.").monospacedDigit() }
+            }
+        }
+        .focused($focus, equals: "sleep")
+        .accessibilityLabel("Svøvntíð")
+        // The system draws it larger than the other buttons.
+        AirPlayButton().frame(width: 96, height: 86).scaleEffect(0.77).frame(width: 74, height: 66)
+    }
+
+    private var mainControls: some View {
         HStack(spacing: 20) {
             ForEach(before) { button($0) }
             Button { press(toggle) } label: {
@@ -117,10 +153,8 @@ struct SoundScreen<Art: View, Details: View, Backdrop: View>: View {
             }
             .focused($focus, equals: Self.main)
             ForEach(after) { button($0) }
+            if before.isEmpty { extras }
         }
-        .lineLimit(1)
-        .fixedSize()
-        .opacity(resting ? 0.011 : 1)
     }
 
     private func button(_ control: Control) -> some View {
@@ -141,6 +175,19 @@ struct SoundScreen<Art: View, Details: View, Backdrop: View>: View {
     }
 }
 
+/// The system's own button and list of speakers. What is chosen there holds for radio, see
+/// `StreamPlayer.load`.
+private struct AirPlayButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.prioritizesVideoDevices = false
+        view.accessibilityLabel = "AirPlay"
+        return view
+    }
+
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+}
+
 enum SoundState { case loading, playing, paused }
 
 /// A station, live.
@@ -150,7 +197,7 @@ struct RadioScreen: View {
     let toggle: () -> Void
 
     var body: some View {
-        SoundScreen(name: channel.name, state: state, toggle: toggle) {
+        SoundScreen(name: channel.name, state: state, toggle: toggle, live: true) {
             ChannelLogo(channel: channel, scale: ChannelLogo.isKVF(channel) ? 2.6 : 1.8)
                 .frame(width: 560, height: 560)
         } details: {

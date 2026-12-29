@@ -21,7 +21,9 @@ final class ListAge {
     /// Called when the app comes to the front.
     func check() async {
         let age = Date().timeIntervalSince(fetchedAt)
-        guard !busy, age < 0 || age > Self.maxAge else { return }
+        // A new day brings another programme to the top of VIT.
+        let newDay = todayDateString(fetchedAt) != todayDateString()
+        guard !busy, newDay || age < 0 || age > Self.maxAge else { return }
         busy = true
         defer { busy = false }
         // The network can take a moment to return after the Apple TV has been asleep.

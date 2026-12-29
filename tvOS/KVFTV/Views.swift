@@ -225,7 +225,7 @@ struct VitBrowseView: View {
             title: detail.show.title, text: detail.summary, caption: nil, image: detail.banner,
             play: progress.history.upNext(
                 showID: detail.show.id, among: items, newest: detail.episodes.first?.date),
-            namesEpisode: false, takesFocus: false
+            namesEpisode: false, takesFocus: false, checksTitle: true
         ) {
             if items.count > 1 {
                 NavigationLink(value: detail.show) { Label("Allir partar", systemImage: "list.bullet") }
@@ -268,8 +268,7 @@ struct VitBrowseView: View {
         }
     }
 
-    /// The newest of what KVF has put first that has a description, and a picture good
-    /// enough to fill the screen. Without one, or if kvf.fo is slow, the page simply starts with its rows.
+    /// The programme of the day. Without one, or if kvf.fo is slow, the page simply starts with its rows.
     private func pickFeatured() async -> VitShowDetail? {
         // Whichever answers first. A stream rather than a task group, which would wait
         // for the slow one even after giving up on it.
@@ -284,15 +283,10 @@ struct VitBrowseView: View {
     }
 
     private static func findFeatured() async -> VitShowDetail? {
-        for detail in (try? await KVFService.shared.vitFeatured()) ?? [] {
-            guard !detail.summary.isEmpty, let banner = detail.banner,
-                  let size = await ImageLoader.shared.image(for: banner)?.size,
-                  size.width >= HeroBackdrop.sharpWidth, size.width > size.height
-            else { continue }
-            // Now with every episode, since play may start from the first.
-            return (try? await KVFService.shared.vitShow(detail.show)) ?? detail
-        }
-        return nil
+        let detail = await DailyShow.shared.find(isFit: canOpenPage)
+        // Looked up now, so the picture does not have to wait for it.
+        if let banner = detail?.banner { _ = await ImageLoader.shared.hasTitle(banner) }
+        return detail
     }
 }
 
