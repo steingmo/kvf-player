@@ -3,14 +3,14 @@
   <channel>
     <title>KVF</title>
     <item>
-      <title>Version 1.3.3</title>
-      <pubDate>Sun, 20 Sep 2026 09:49:44 +0100</pubDate>
-      <sparkle:version>11</sparkle:version>
-      <sparkle:shortVersionString>1.3.3</sparkle:shortVersionString>
+      <title>Version 1.3.4</title>
+      <pubDate>Tue, 29 Dec 2026 18:07:25 +0000</pubDate>
+      <sparkle:version>12</sparkle:version>
+      <sparkle:shortVersionString>1.3.4</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <enclosure
-        url="https://github.com/steingmo/kvf-player/releases/download/v1.3.3/KVF.zip"
-        sparkle:edSignature="sntl8WPbvyvHJLD8qsEdy2stvU/gaFfM9PkiuCUzvWwvZe0PTyYeWxXLvsRJiQXha05AUJ3E4hpmv0VUx/PFDw==" length="3468819"
+        url="https://github.com/steingmo/kvf-player/releases/download/v1.3.4/KVF.zip"
+        sparkle:edSignature="7xdeJDtTPqbmP2BTId+JKKoLsVgmtlYDTa7+7vsESlDKofL/vKyjsznphYK8IGncWkQizAmVILZliswupMokAg==" length="3787506"
         type="application/octet-stream"/>
     </item>
   </channel>
