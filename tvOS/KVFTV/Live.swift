@@ -197,6 +197,8 @@ private struct WideCard<Icon: View>: View {
 /// so no single card colour suits them all.
 struct ChannelLogo: View {
     let channel: Channel
+    /// Room around the logo, for shapes that cut the corners.
+    var inset: CGFloat = 0
 
     /// KVF's channels have no logos of their own and share the company's.
     static func isKVF(_ channel: Channel) -> Bool { ChannelLogo(channel: channel).art.name == "kvf" }
@@ -206,6 +208,7 @@ struct ChannelLogo: View {
             .resizable()
             .scaledToFit()
             .frame(maxWidth: 250, maxHeight: art.name == "kvf" ? 150 : 110)
+            .padding(inset)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(art.backdrop)
             .accessibilityHidden(true)

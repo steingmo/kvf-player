@@ -1,5 +1,7 @@
 import ImageIO
+import KVFKit
 import SwiftUI
+import Vision
 
 /// Artwork caching for the grids.
 ///
@@ -11,6 +13,10 @@ actor ImageLoader {
     static let shared = ImageLoader()
 
     private let decoded = NSCache<NSURL, UIImage>()
+    private static let titledKey = "kvf.titled"
+    /// Remembered between launches: looking takes a good while for a pageful, and the
+    /// artwork behind a URL is fixed.
+    private var titled = UserDefaults.standard.dictionary(forKey: titledKey) as? [String: Bool] ?? [:]
     private var inFlight: [URL: Task<UIImage?, Never>] = [:]
 
     private init() {
@@ -41,6 +47,36 @@ actor ImageLoader {
         let image = await task.value
         inFlight[url] = nil
         return image
+    }
+
+    /// Whether the picture has a title written across it, as much of KVF's artwork does.
+    /// A title of our own on top of that cannot be read.
+    func hasTitle(_ url: URL) async -> Bool {
+        // The small version is enough, and is the one the cards ask about as well.
+        let url = kvfCardImageURL(url)
+        if titled[url.absoluteString] == nil {
+            // Quick once the system has its text model loaded, which can take long the
+            // first time. No page waits for that; the answer is then there for the next.
+            await wait(atMost: 2) { await self.lookForTitle(url) }
+        }
+        return titled[url.absoluteString] ?? false
+    }
+
+    private func lookForTitle(_ url: URL) async {
+        guard let image = await image(for: url)?.cgImage else { return }
+        // Off the actor, so the grids get their pictures meanwhile.
+        let found = await Task.detached { () -> Bool? in
+            let request = VNRecognizeTextRequest()
+            // The fast level misses the handwriting KVF is fond of.
+            request.recognitionLevel = .accurate
+            do { try VNImageRequestHandler(cgImage: image).perform([request]) } catch { return nil }
+            // Leaves out small print and logos in the corners.
+            return request.results?.contains { $0.boundingBox.width > 0.15 && $0.boundingBox.height > 0.05 }
+        }.value
+        guard let found else { return }
+        if titled.count >= 1000 { titled = [:] }
+        titled[url.absoluteString] = found
+        UserDefaults.standard.set(titled, forKey: Self.titledKey)
     }
 
     /// No larger than the screen: some originals on kvf.fo are over 4700 pixels wide.

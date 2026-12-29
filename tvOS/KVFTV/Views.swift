@@ -93,6 +93,30 @@ struct ShowView: View {
     }
 }
 
+/// A programme's own page, drawn the way the chosen look does it.
+private struct ProgrammePage<Content: View>: View {
+    let show: AnyShow
+    let text: String
+    let caption: String?
+    let image: URL?
+    let play: WatchItem?
+    let namesEpisode: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        switch LookSetting.shared.look {
+        case .classic:
+            HeroPage(
+                title: show.title, text: text, caption: caption, image: image, play: play,
+                namesEpisode: namesEpisode, buttons: { FavoriteButton(show: show) }, content: content)
+        case .simple:
+            SimpleHeroPage(
+                title: show.title, text: text, caption: caption, image: image, play: play,
+                namesEpisode: namesEpisode, show: show, content: content)
+        }
+    }
+}
+
 /// Episodes come without pictures of their own, and there can be hundreds, so they
 /// are listed below each other.
 private struct ShowPage: View {
@@ -107,13 +131,11 @@ private struct ShowPage: View {
             showID: show.id, among: items, newest: detail.episodes.first?.date)
         let episode = detail.episodes.first { current?.id == WatchItem(show: show, episode: $0, image: nil).id }
 
-        HeroPage(
-            title: show.title, text: episode?.description ?? "",
+        ProgrammePage(
+            show: .show(show), text: episode?.description ?? "",
             caption: current.flatMap(progress.remaining) ?? episode?.date.map(formatDate),
             image: detail.image, play: current, namesEpisode: items.count > 1
         ) {
-            FavoriteButton(show: .show(show))
-        } content: {
             VStack(alignment: .leading, spacing: 20) {
                 SectionTitle("Partar")
                 LazyVStack(spacing: 16) {
@@ -347,12 +369,10 @@ struct VitShowView: View {
         let current = progress.history.upNext(
             showID: show.id, among: items, newest: detail.episodes.first?.date)
 
-        return HeroPage(
-            title: show.title, text: detail.summary, caption: current.flatMap(progress.remaining),
+        return ProgrammePage(
+            show: .vit(show), text: detail.summary, caption: current.flatMap(progress.remaining),
             image: detail.banner ?? show.image, play: current, namesEpisode: items.count > 1
         ) {
-            FavoriteButton(show: .vit(show))
-        } content: {
             if items.count > 1 {
                 Shelf(title: "Partar", items: items) { EpisodeCard(item: $0, date: dates[$0.id] ?? nil) }
             }

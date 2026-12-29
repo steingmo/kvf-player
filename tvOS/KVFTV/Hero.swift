@@ -2,40 +2,69 @@ import KVFKit
 import SwiftUI
 
 let kvfRed = Color(red: 0.7, green: 0.13, blue: 0.11)
-let pageBackground = Color(red: 0.043, green: 0.059, blue: 0.09)
 
 /// Artwork across the top of a page, fading into the page on the left, where the
 /// text is, and at the bottom, where the rows are.
 struct HeroBackdrop: View {
     let url: URL?
+    var look = Look.classic
 
-    static let height: CGFloat = 860
+    /// The simple look fills the screen.
+    private var height: CGFloat { look == .simple ? 1080 : 860 }
     /// Narrower than this looks blurred across a whole television.
-    static let sharpWidth: CGFloat = 1000
+    nonisolated static let sharpWidth: CGFloat = 1000
 
     @State private var image: UIImage?
+    @State private var hasTitle = false
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
             pageBackground
             if let image {
-                if image.size.width >= Self.sharpWidth, image.size.width > image.size.height {
-                    fill(image)
-                } else {
-                    fill(image).blur(radius: 50).opacity(0.5)
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 960, height: 540)
-                        .mask(LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .center))
-                        .mask(LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0), .init(color: .black, location: 0.25),
-                                .init(color: .black, location: 0.75), .init(color: .clear, location: 1),
-                            ], startPoint: .top, endPoint: .bottom))
-                        .padding(.top, 60)
+                Group {
+                    if !hasTitle, image.size.width >= Self.sharpWidth, image.size.width > image.size.height {
+                        fill(image)
+                    } else {
+                        fill(image).blur(radius: 50).opacity(0.5)
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 960, height: 540)
+                            .mask(LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .center))
+                            .mask(LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0), .init(color: .black, location: 0.25),
+                                    .init(color: .black, location: 0.75), .init(color: .clear, location: 1),
+                                ], startPoint: .top, endPoint: .bottom))
+                            .padding(.top, 60)
+                    }
                 }
+                // One picture fades into the next.
+                .id(image)
+                .transition(.opacity)
             }
+            shade
+        }
+        .frame(height: height)
+        .frame(maxWidth: .infinity)
+        .clipped()
+        .accessibilityHidden(true)
+        .task(id: url) {
+            guard let url else { return image = nil }
+            let loaded = await ImageLoader.shared.image(for: url)
+            // The simple look writes across the picture; the other one beside it.
+            let titled = look == .simple ? await ImageLoader.shared.hasTitle(url) : false
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.3)) {
+                image = loaded
+                hasTitle = titled
+            }
+        }
+    }
+
+    @ViewBuilder private var shade: some View {
+        switch look {
+        case .classic:
             LinearGradient(
                 stops: [
                     .init(color: pageBackground.opacity(0.94), location: 0),
@@ -49,15 +78,14 @@ struct HeroBackdrop: View {
                     .init(color: .clear, location: 0.45),
                     .init(color: pageBackground, location: 0.95),
                 ], startPoint: .top, endPoint: .bottom)
-        }
-        .frame(height: Self.height)
-        .frame(maxWidth: .infinity)
-        .clipped()
-        .accessibilityHidden(true)
-        .task(id: url) {
-            guard let url else { return }
-            let loaded = await ImageLoader.shared.image(for: url)
-            withAnimation(.easeIn(duration: 0.3)) { image = loaded }
+        case .simple:
+            LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .leading, endPoint: .center)
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.35),
+                    .init(color: .black.opacity(0.5), location: 0.7),
+                    .init(color: .black, location: 1),
+                ], startPoint: .top, endPoint: .bottom)
         }
     }
 

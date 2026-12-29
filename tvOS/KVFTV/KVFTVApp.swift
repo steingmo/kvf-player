@@ -16,43 +16,98 @@ struct KVFTVApp: App {
 
 struct RootView: View {
     @State private var router = Router.shared
+
+    var body: some View {
+        let look = LookSetting.shared.look
+
+        Pages(look: look)
+            // Built anew, rather than one look's pages turning into the other's.
+            .id(look)
+            .fullScreenCover(item: $router.playing) { playable in
+                // Keyed, so opening something else from the Top Shelf replaces the player.
+                PlayerScreen(playable: playable).id(playable.id)
+            }
+            .onOpenURL { router.open($0) }
+    }
+}
+
+private struct Pages: View {
+    let look: Look
+
+    @State private var router = Router.shared
     @State private var order = TabOrder.shared
+    /// Counts returns to the start page, see below.
+    @State private var returns = 0
     /// Whether focus is on the page rather than in the tab bar.
     @FocusState private var inPage: Bool
 
     var body: some View {
         TabView(selection: $router.tab) {
-            ForEach(order.tabs, id: \.self) { tab in
+            ForEach(tabs, id: \.self) { tab in
                 page(tab)
                     .focused($inPage)
-                    .tabItem { Text(tab.title) }
+                    .tabItem { label(tab) }
                     .tag(tab)
             }
-            SearchView()
-                .focused($inPage)
-                .tabItem { Label("Leita", systemImage: "magnifyingglass") }
-                .tag(AppTab.search)
-            SettingsView()
-                .focused($inPage)
-                .tabItem { Label("Stillingar", systemImage: "gearshape") }
-                .tag(AppTab.settings)
         }
+        .modifier(MenuStyle(look: look))
+        // The side menu keeps its highlight where it was when the page is changed for
+        // it. Built anew, it opens on the page that is showing.
+        .id(returns)
         // From the page, Back goes up to the tab bar as usual.
-        .onExitCommand(perform: inPage ? nil : router.backToStart)
-        .fullScreenCover(item: $router.playing) { playable in
-            // Keyed, so opening something else from the Top Shelf replaces the player.
-            PlayerScreen(playable: playable).id(playable.id)
+        .onExitCommand(perform: inPage ? nil : back)
+    }
+
+    private var back: (() -> Void)? {
+        guard let toStart = router.backToStart else { return nil }
+        return {
+            toStart()
+            if look == .simple { returns += 1 }
         }
-        .onOpenURL { router.open($0) }
+    }
+
+    private var tabs: [AppTab] {
+        switch look {
+        case .classic: order.tabs + [.search, .settings]
+        case .simple: [.search] + order.tabs + [.settings]
+        }
+    }
+
+    @ViewBuilder
+    private func label(_ tab: AppTab) -> some View {
+        if look == .classic, order.tabs.contains(tab) {
+            Text(tab.title)
+        } else {
+            Label(tab.title, systemImage: tab.symbol)
+        }
     }
 
     @ViewBuilder
     private func page(_ tab: AppTab) -> some View {
-        switch tab {
-        case .vit: VitBrowseView()
-        case .shows: BrowseView()
-        case .live: LiveBrowseView()
-        case .search, .settings: EmptyView()
+        switch (tab, look) {
+        case (.search, _): SearchView()
+        case (.settings, _): SettingsView()
+        case (.vit, .classic): VitBrowseView()
+        case (.shows, .classic): BrowseView()
+        case (.live, .classic): LiveBrowseView()
+        case (.vit, .simple): SimpleVitView()
+        case (.shows, .simple): SimpleShowsView()
+        case (.live, .simple): SimpleLiveView()
+        case (.home, _): SimpleHomeView()
+        case (.favorites, _): SimpleFavoritesView()
+        }
+    }
+}
+
+/// The side menu came with tvOS 18. Before that the simple look has its tabs along the top.
+private struct MenuStyle: ViewModifier {
+    let look: Look
+
+    func body(content: Content) -> some View {
+        if #available(tvOS 18, *), look == .simple {
+            content.tabViewStyle(.sidebarAdaptable)
+        } else {
+            content
         }
     }
 }

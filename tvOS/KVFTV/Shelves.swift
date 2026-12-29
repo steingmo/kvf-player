@@ -13,6 +13,7 @@ struct SectionTitle: View {
 struct Shelf<Item: Identifiable, Card: View>: View {
     let title: String
     let items: [Item]
+    var width: CGFloat = 400
     @ViewBuilder let card: (Item) -> Card
 
     var body: some View {
@@ -20,7 +21,7 @@ struct Shelf<Item: Identifiable, Card: View>: View {
             SectionTitle(title)
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 40) {
-                    ForEach(items) { card($0).frame(width: 400) }
+                    ForEach(items) { card($0).frame(width: width) }
                 }
                 .padding(.vertical, 20)
             }
@@ -32,10 +33,11 @@ struct Shelf<Item: Identifiable, Card: View>: View {
 
 struct ContinueShelf: View {
     let items: [WatchItem]
+    var width: CGFloat = 400
 
     var body: some View {
         if !items.isEmpty {
-            Shelf(title: "Hygg víðari", items: items) { item in
+            Shelf(title: "Hygg víðari", items: items, width: width) { item in
                 Button { Router.shared.playing = .watch(item, fromStart: false) } label: {
                     MediaCard(
                         title: item.showTitle, subtitle: item.title, image: item.image,
@@ -69,7 +71,7 @@ struct NewShelf: View {
                 .buttonStyle(.borderless)
                 .contextMenu {
                     if case .show(let show, _, _) = new.item.source {
-                        Button("Allir partar", systemImage: "list.bullet") { Router.shared.showPath = [show] }
+                        Button("Allir partar", systemImage: "list.bullet") { Router.shared.open(show) }
                         FavoriteButton(show: .show(show))
                     }
                 }
@@ -187,12 +189,27 @@ struct ShowCardLink: View {
     }
 }
 
-enum AnyShow {
+enum AnyShow: Identifiable, Sendable {
     case vit(VitShow), show(Show)
+
+    var id: String {
+        switch self {
+        case .vit(let show): show.id
+        case .show(let show): show.id
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .vit(let show): show.title
+        case .show(let show): show.title
+        }
+    }
 }
 
 struct FavoriteButton: View {
     let show: AnyShow
+    var symbols = (on: "heart.fill", off: "heart")
     @State private var favorites = Favorites.shared
 
     private var isFavorite: Bool {
@@ -212,7 +229,7 @@ struct FavoriteButton: View {
         } label: {
             Label(
                 isFavorite ? "Tak úr Yndis" : "Legg í Yndis",
-                systemImage: isFavorite ? "heart.fill" : "heart")
+                systemImage: isFavorite ? symbols.on : symbols.off)
         }
     }
 }

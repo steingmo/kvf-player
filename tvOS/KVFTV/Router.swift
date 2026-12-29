@@ -3,34 +3,46 @@ import KVFKit
 import Observation
 import SwiftUI
 
-enum AppTab: String, Codable { case vit, shows, live, search, settings }
+enum AppTab: String, Codable { case home, vit, shows, live, favorites, search, settings }
 
 /// The order the viewer wants the tabs in. The first one is what the app opens on.
-/// Search and settings are not part of it: they always come last.
+/// Search and settings are not part of it: they have fixed places. Each look has its
+/// own order, since they do not have the same pages.
 @Observable
 @MainActor
 final class TabOrder {
     static let shared = TabOrder()
 
-    private static let key = "kvf.tabOrder"
-    private static let standard: [AppTab] = [.vit, .shows, .live]
+    private var orders: [Look: [AppTab]]
 
-    private(set) var tabs: [AppTab]
+    var tabs: [AppTab] { orders[LookSetting.shared.look] ?? LookSetting.shared.look.pages }
 
     private init() {
-        // Tolerates anything an older or newer version may have saved.
-        let saved = (UserDefaults.standard.stringArray(forKey: Self.key) ?? []).compactMap(AppTab.init)
+        orders = Dictionary(uniqueKeysWithValues: Look.allCases.map { ($0, Self.saved(for: $0)) })
+    }
+
+    private static func key(for look: Look) -> String {
+        // The first look had this key to itself.
+        look == .classic ? "kvf.tabOrder" : "kvf.tabOrder.\(look.rawValue)"
+    }
+
+    /// Tolerates anything an older or newer version may have saved.
+    private static func saved(for look: Look) -> [AppTab] {
+        let saved = (UserDefaults.standard.stringArray(forKey: key(for: look)) ?? []).compactMap(AppTab.init)
         var tabs: [AppTab] = []
-        for tab in saved + Self.standard where Self.standard.contains(tab) && !tabs.contains(tab) {
+        for tab in saved + look.pages where look.pages.contains(tab) && !tabs.contains(tab) {
             tabs.append(tab)
         }
-        self.tabs = tabs
+        return tabs
     }
 
     func moveForward(_ tab: AppTab) {
+        let look = LookSetting.shared.look
+        var tabs = tabs
         guard let index = tabs.firstIndex(of: tab), index > 0 else { return }
         tabs.swapAt(index, index - 1)
-        UserDefaults.standard.set(tabs.map(\.rawValue), forKey: Self.key)
+        orders[look] = tabs
+        UserDefaults.standard.set(tabs.map(\.rawValue), forKey: Self.key(for: look))
     }
 }
 
@@ -56,6 +68,9 @@ final class Router {
     static let shared = Router()
 
     var tab: AppTab = TabOrder.shared.tabs[0]
+    /// Both kinds of programme.
+    var homePath = NavigationPath()
+    var favoritesPath = NavigationPath()
     var vitPath: [VitShow] = []
     var showPath: [Show] = []
     var livePath: [Kind] = []
@@ -66,6 +81,11 @@ final class Router {
     var backToStart: (() -> Void)? {
         let start = TabOrder.shared.tabs[0]
         return tab == start ? nil : { self.tab = start }
+    }
+
+    func open(_ show: Show) {
+        tab = .shows
+        showPath = [show]
     }
 
     func open(_ url: URL) {
@@ -80,8 +100,7 @@ final class Router {
                 tab = .vit
                 vitPath = [show]
             } else if let show = Favorites.shared.shows.first(where: { $0.id == id }) {
-                tab = .shows
-                showPath = [show]
+                open(show)
             }
         }
     }

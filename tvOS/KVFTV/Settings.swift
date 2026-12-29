@@ -5,19 +5,70 @@ import SwiftUI
 extension AppTab {
     var title: String {
         switch self {
+        case .home: "Heim"
         case .vit: "VIT"
         case .shows: "Sendingar"
         case .live: "Beinleiðis"
+        case .favorites: "Yndis"
         case .search: "Leita"
         case .settings: "Stillingar"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .home: "house"
+        case .vit: "face.smiling"
+        case .shows: "rectangle.stack"
+        case .live: "tv"
+        case .favorites: "heart"
+        case .search: "magnifyingglass"
+        case .settings: "gearshape"
         }
     }
 }
 
 struct SettingsView: View {
     @State private var order = TabOrder.shared
+    @State private var setting = LookSetting.shared
 
     var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 60) {
+                looks
+                pages
+            }
+            .frame(width: 1100, alignment: .leading)
+            .padding(.vertical, 40)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollClipDisabled()
+    }
+
+    private var looks: some View {
+        VStack(alignment: .leading, spacing: 30) {
+            Text("Útsjónd").font(.title3.weight(.semibold))
+            VStack(spacing: 20) {
+                ForEach(Look.allCases) { look in
+                    Button { setting.look = look } label: {
+                        HStack(spacing: 24) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(look.title)
+                                Text(look.summary).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if look == setting.look { Image(systemName: "checkmark") }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .accessibilityAddTraits(look == setting.look ? .isSelected : [])
+                }
+            }
+            .focusSection()
+        }
+    }
+
+    private var pages: some View {
         VStack(alignment: .leading, spacing: 30) {
             Text("Raðfylgja").font(.title3.weight(.semibold))
             Text("Appin byrjar á síðuni, sum stendur ovast. Trýst á eina síðu fyri at flyta hana upp.")
@@ -42,10 +93,6 @@ struct SettingsView: View {
                 }
             }
             .focusSection()
-            Spacer()
         }
-        .frame(width: 1100, alignment: .leading)
-        .padding(.top, 40)
-        .frame(maxWidth: .infinity)
     }
 }
