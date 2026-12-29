@@ -37,11 +37,11 @@ struct ContinueShelf: View {
 
     var body: some View {
         if !items.isEmpty {
-            Shelf(title: "Hygg víðari", items: items, width: width) { item in
+            Shelf(title: items.allSatisfy(\.isRadio) ? "Lurta víðari" : "Hygg víðari", items: items, width: width) { item in
                 Button { Router.shared.playing = .watch(item, fromStart: false) } label: {
                     MediaCard(
                         title: item.showTitle, subtitle: item.title, image: item.image,
-                        progress: item.progress, symbol: item.isVit ? vitSymbol : showSymbol)
+                        progress: item.progress, symbol: item.symbol)
                 }
                 .buttonStyle(.borderless)
                 .contextMenu {
@@ -66,13 +66,17 @@ struct NewShelf: View {
                 Button { Router.shared.playing = .watch(new.item, fromStart: true) } label: {
                     MediaCard(
                         title: new.item.showTitle, subtitle: subtitle(new), image: new.item.image,
-                        symbol: new.item.isVit ? vitSymbol : showSymbol)
+                        symbol: new.item.symbol)
                 }
                 .buttonStyle(.borderless)
                 .contextMenu {
-                    if case .show(let show, _, _) = new.item.source {
+                    switch new.item.source {
+                    case .show(let show, _, _):
                         Button("Allir partar", systemImage: "list.bullet") { Router.shared.open(show) }
                         FavoriteButton(show: .show(show))
+                    case .vit(let show, _):
+                        Button("Allir partar", systemImage: "list.bullet") { Router.shared.open(show) }
+                        FavoriteButton(show: .vit(show))
                     }
                 }
             }
@@ -87,6 +91,11 @@ struct NewShelf: View {
 
 let vitSymbol = "figure.and.child.holdinghands"
 let showSymbol = "play.rectangle"
+let radioSymbol = "radio"
+
+extension WatchItem {
+    var symbol: String { isVit ? vitSymbol : isRadio ? radioSymbol : showSymbol }
+}
 
 /// A picture with its title underneath. For buttons in the borderless style, which
 /// lifts the picture and moves the text out of its way.
@@ -181,7 +190,7 @@ struct ShowCardLink: View {
 
     var body: some View {
         NavigationLink(value: show) {
-            MediaCard(title: show.title, image: artwork.images[show.id], symbol: showSymbol)
+            MediaCard(title: show.title, image: artwork.images[show.id], symbol: show.kind == .radio ? radioSymbol : showSymbol)
         }
         .buttonStyle(.borderless)
         .contextMenu { FavoriteButton(show: .show(show)) }
@@ -197,6 +206,12 @@ enum AnyShow: Identifiable, Sendable {
         case .vit(let show): show.id
         case .show(let show): show.id
         }
+    }
+
+    /// Radio artwork is nearly always the programme's title, drawn in a way that is
+    /// often hard to recognise as text.
+    var isRadio: Bool {
+        if case .show(let show) = self { show.kind == .radio } else { false }
     }
 
     var title: String {

@@ -1,0 +1,40 @@
+import Foundation
+import KVFKit
+import Observation
+
+/// Notices when the lists on screen have become old. An Apple TV keeps an app for days
+/// without starting it anew, and the pages keep what they have once it is loaded.
+@Observable
+@MainActor
+final class ListAge {
+    static let shared = ListAge()
+
+    private static let maxAge: TimeInterval = 6 * 3600
+
+    /// Goes up when newer lists are ready. A page that has shown an earlier turn loads
+    /// again, but keeps what it has until then.
+    private(set) var turn = 0
+
+    @ObservationIgnored private var fetchedAt = Date()
+    @ObservationIgnored private var busy = false
+
+    /// Called when the app comes to the front.
+    func check() async {
+        let age = Date().timeIntervalSince(fetchedAt)
+        guard !busy, age < 0 || age > Self.maxAge else { return }
+        busy = true
+        defer { busy = false }
+        // The network can take a moment to return after the Apple TV has been asleep.
+        for pause in [0, 5, 20] {
+            try? await Task.sleep(for: .seconds(pause))
+            async let vit = try? KVFService.shared.vitShows(force: true)
+            async let shows = try? KVFService.shared.catalogue(force: true)
+            let (gotVit, gotShows) = await (vit != nil, shows != nil)
+            if gotVit, gotShows {
+                fetchedAt = Date()
+                turn += 1
+                return
+            }
+        }
+    }
+}

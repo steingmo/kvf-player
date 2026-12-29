@@ -62,6 +62,18 @@ final class StreamPlayer {
         player.replaceCurrentItem(with: item)
     }
 
+    // For the screen without a picture, which has no controls of the system's own.
+
+    var position: Double { player.currentTime().seconds.finite }
+    var length: Double { (player.currentItem?.duration.seconds ?? 0).finite }
+
+    func skip(_ seconds: Double) {
+        guard phase == .ready, length > 0 else { return }
+        // Short of the end, so a press too many does not finish the episode.
+        let target = min(max(0, position + seconds), max(position, length - 5))
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+    }
+
     /// For failures that happen before there is a stream to load.
     func fail(_ error: Error) { fail(error, item: nil) }
 
@@ -132,6 +144,11 @@ final class StreamPlayer {
     }
 }
 
+private extension Double {
+    /// AVPlayer answers with NaN while it does not know.
+    var finite: Double { isFinite ? self : 0 }
+}
+
 /// The one full-screen player: on demand, live TV and radio.
 struct PlayerScreen: View {
     let playable: Playable
@@ -169,7 +186,10 @@ struct PlayerScreen: View {
                     ProgressView()
                 }
             } else if case .live(let channel) = current, channel.kind == .radio {
-                radio(channel)
+                RadioScreen(channel: channel, state: soundState, toggle: toggleRadio)
+            } else if case .watch(let item, _) = current, item.isAudio {
+                EpisodeSoundScreen(item: item, state: soundState, stream: stream, toggle: toggleEpisode)
+                    .id(item.id)
             } else if stream.phase == .loading {
                 ProgressView()
             } else {
@@ -258,40 +278,14 @@ struct PlayerScreen: View {
         }
     }
 
-    private func radio(_ channel: Channel) -> some View {
-        VStack(spacing: 40) {
-            ChannelLogo(channel: channel)
-                .frame(width: 440, height: 220)
-                .clipShape(RoundedRectangle(cornerRadius: 24))
-                .opacity(paused ? 0.5 : 1)
-            VStack(spacing: 8) {
-                Text(channel.name).font(.title2.weight(.semibold))
-                Text(channel.tagline).foregroundStyle(.secondary)
-            }
-            schedule(channel)
-            // Present while loading too: with nothing focusable on screen, the remote's
-            // play/pause and back presses never reach this view.
-            Button(action: toggleRadio) {
-                Label(paused ? "Spæl" : "Steðga", systemImage: paused ? "play.fill" : "pause.fill")
-            }
-            ProgressView().opacity(stream.phase == .loading && !paused ? 1 : 0)
-        }
-        .onPlayPauseCommand(perform: toggleRadio)
-        .task { if channel.guideKind != nil { await OnAir.shared.follow() } }
+    private var soundState: SoundState {
+        paused ? .paused : stream.phase == .loading ? .loading : .playing
     }
 
-    @ViewBuilder
-    private func schedule(_ channel: Channel) -> some View {
-        let (now, next) = OnAir.shared.nowAndNext(on: channel)
-        if now != nil || next != nil {
-            VStack(spacing: 8) {
-                if let now { Text("Nú: \(now.title)") }
-                if let next {
-                    Text("Kl. \(next.time): \(next.title)").font(.callout).foregroundStyle(.secondary)
-                }
-            }
-            .lineLimit(1)
-        }
+    private func toggleEpisode() {
+        guard stream.phase == .ready else { return }
+        paused ? stream.player.play() : stream.player.pause()
+        paused.toggle()
     }
 
     private func toggleRadio() {
@@ -322,13 +316,13 @@ private struct NextEpisode: View {
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
                 .overlay {
                     CachedImage(url: item.image.map(kvfCardImageURL)) {
-                        Image(systemName: item.isVit ? vitSymbol : showSymbol).font(.system(size: 60, weight: .light))
+                        Image(systemName: item.symbol).font(.system(size: 60, weight: .light))
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 28))
                 .frame(width: 760)
             VStack(alignment: .leading, spacing: 20) {
-                Text(countsDown ? "Næsti partur um \(secondsLeft) sekund" : "Vilt tú hyggja víðari?")
+                Text(countsDown ? "Næsti partur um \(secondsLeft) sekund" : item.isAudio ? "Vilt tú lurta víðari?" : "Vilt tú hyggja víðari?")
                     .font(.system(size: 34, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)

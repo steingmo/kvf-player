@@ -30,13 +30,12 @@ actor ImageLoader {
         if let running = inFlight[url] { return await running.value }
 
         let task = Task<UIImage?, Never> {
-            var request = URLRequest(url: url)
-            // Bytes on disk win over a round trip: the artwork behind a URL is fixed.
-            request.cachePolicy = .returnCacheDataElseLoad
-
-            guard let (data, _) = try? await URLSession.shared.data(for: request),
-                  let image = Self.decode(data)
-            else { return nil }
+            var found = await Self.fetch(url)
+            // kvf.fo only has the card size of pictures it has shown at that size itself.
+            if found == nil, let original = kvfImageURL(url.absoluteString), original != url {
+                found = await Self.fetch(original, maxSize: 960)
+            }
+            guard let image = found else { return nil }
 
             let cost = Int(image.size.width * image.size.height) * 4
             decoded.setObject(image, forKey: url as NSURL, cost: cost)
@@ -79,13 +78,21 @@ actor ImageLoader {
         UserDefaults.standard.set(titled, forKey: Self.titledKey)
     }
 
+    private static func fetch(_ url: URL, maxSize: Int = 1920) async -> UIImage? {
+        var request = URLRequest(url: url)
+        // Bytes on disk win over a round trip: the artwork behind a URL is fixed.
+        request.cachePolicy = .returnCacheDataElseLoad
+        guard let (data, _) = try? await URLSession.shared.data(for: request) else { return nil }
+        return decode(data, maxSize: maxSize)
+    }
+
     /// No larger than the screen: some originals on kvf.fo are over 4700 pixels wide.
-    private static func decode(_ data: Data) -> UIImage? {
+    private static func decode(_ data: Data, maxSize: Int) -> UIImage? {
         let options = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: 1920,
+            kCGImageSourceThumbnailMaxPixelSize: maxSize,
         ] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options)

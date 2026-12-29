@@ -70,8 +70,8 @@ public actor KVFService {
         if !force, let cached = catalogueCache, cached.valid(for: Self.catalogueTTL) { return cached.value }
 
         async let hub = fetchText("\(base)/podcast")
-        async let tv = try? fetchText("\(base)/sjon")
-        async let radio = try? fetchText("\(base)/ljod")
+        async let tv = try? fetchText(indexPage(.tv))
+        async let radio = try? fetchText(indexPage(.radio))
 
         var kindByTitle: [String: Kind] = [:]
         if let html = await tv { kindByTitle.merge(kinds(inIndex: html, kind: .tv)) { _, new in new } }
@@ -97,13 +97,23 @@ public actor KVFService {
         return show
     }
 
-    /// What KVF calls the newest on its TV page.
-    public func newestShows() async throws -> [Show] {
-        async let html = fetchText("\(base)/sjon")
-        let shows = parseNewestShows(try await html, in: try await catalogue())
+    /// What KVF calls the newest on its page for this kind.
+    public func newestShows(kind: Kind = .tv) async throws -> [Show] {
+        async let html = fetchText(indexPage(kind))
+        let shows = parseNewestShows(try await html, kind: kind, in: try await catalogue())
         guard !shows.isEmpty else { throw FeedError.layoutChanged("tí nýggjasta") }
         return shows
     }
+
+    /// The programmes by topic, the way KVF has arranged them.
+    public func topics(kind: Kind) async throws -> [ShowSection] {
+        async let html = fetchText(indexPage(kind))
+        let topics = parseSections(try await html, kind: kind, in: try await catalogue()).topics
+        guard !topics.isEmpty else { throw FeedError.layoutChanged("bólkunum") }
+        return topics
+    }
+
+    private nonisolated func indexPage(_ kind: Kind) -> String { "\(base)/\(kind == .tv ? "sjon" : "ljod")" }
 
     /// The latest episode of each. Programmes that cannot be read, or whose episodes
     /// have no date, are left out.
@@ -127,6 +137,18 @@ public actor KVFService {
             for await episode in group { if let episode { found.append(episode) } }
             return found
         }
+    }
+
+    /// The latest episode of every VIT programme. VIT has no list of what is new, so each
+    /// programme's page is read, a few at a time to go easy on kvf.fo.
+    public func newestVitEpisodes() async throws -> [NewEpisode] {
+        let shows = try await vitShows()
+        var found: [NewEpisode] = []
+        for start in stride(from: 0, to: shows.count, by: 8) {
+            found += await newestEpisodes(of: [], vit: Array(shows[start..<min(start + 8, shows.count)]))
+        }
+        guard found.count > shows.count / 2 else { throw FeedError.layoutChanged("VIT-skránni") }
+        return found
     }
 
     /// Every episode of the programme this one belongs to, newest first.

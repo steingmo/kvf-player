@@ -18,20 +18,26 @@ struct Featured: Identifiable {
     }
 }
 
-/// Found once per launch and shared by the pages that open with it.
+/// Found once for each turn of the lists and shared by the pages that open with it.
 @MainActor
 final class FeaturedShows {
     static let shared = FeaturedShows()
 
     private(set) var vit: [Featured] = []
     private(set) var shows: [Featured] = []
+    private(set) var radio: [Featured] = []
+
+    private var vitTurn = -1
+    private var showsTurn = -1
+    private var radioTurn = -1
 
     private static let count = 4
 
     func loadVit() async {
-        guard vit.isEmpty else { return }
+        let turn = ListAge.shared.turn
+        guard vit.isEmpty || vitTurn != turn else { return }
         let details = (try? await KVFService.shared.vitFeatured()) ?? []
-        vit = await Self.collect(details) { detail in
+        let found = await Self.collect(details) { detail in
             guard let banner = detail.banner, await fillsScreen(banner) else { return nil }
             // Now with every episode, since play may start from the first.
             let whole = (try? await KVFService.shared.vitShow(detail.show)) ?? detail
@@ -41,13 +47,28 @@ final class FeaturedShows {
                 items: whole.episodes.map { WatchItem(show: detail.show, episode: $0) },
                 newest: whole.episodes.first?.date)
         }
+        // Those from before are better than none.
+        if !found.isEmpty { (vit, vitTurn) = (found, turn) }
     }
 
     func loadShows() async {
-        guard shows.isEmpty else { return }
+        let turn = ListAge.shared.turn
+        guard shows.isEmpty || showsTurn != turn else { return }
         await NewEpisodes.shared.refresh()
-        let newest = NewEpisodes.shared.episodes.filter { !$0.item.isVit }
-        shows = await Self.collect(newest) { new in
+        let newest = NewEpisodes.shared.episodes.filter(\.item.isTV)
+        let found = await Self.collect(newest, Self.feature)
+        if !found.isEmpty { (shows, showsTurn) = (found, turn) }
+    }
+
+    func loadRadio() async {
+        let turn = ListAge.shared.turn
+        guard radio.isEmpty || radioTurn != turn else { return }
+        await NewEpisodes.shared.refreshRadio()
+        let found = await Self.collect(NewEpisodes.shared.radioEpisodes, Self.feature)
+        if !found.isEmpty { (radio, radioTurn) = (found, turn) }
+    }
+
+    @Sendable private static func feature(_ new: NewEpisode) async -> Featured? {
             guard case .show(let show, _, _) = new.item.source, let image = new.item.image,
                   await fillsScreen(image),
                   let detail = try? await KVFService.shared.episodes(feedID: show.feedID)
@@ -56,7 +77,6 @@ final class FeaturedShows {
                 show: .show(show), image: image, caption: "Nýggjur partur \(formatRecentDate(new.date))",
                 items: detail.episodes.map { WatchItem(show: show, episode: $0, image: detail.image) },
                 newest: new.date)
-        }
     }
 
     /// The first few that qualify, looked up together but kept in their order.
@@ -100,6 +120,9 @@ private func fillsScreen(_ url: URL) async -> Bool {
 struct SimpleHomeView: View {
     @State private var state: Loadable<(vit: [VitShow], shows: [Show])> = .loading
     @State private var featured: [Featured] = []
+    @State private var lists = ListAge.shared
+    /// The turn of the lists that the page shows.
+    @State private var shown = 0
     @State private var router = Router.shared
     @State private var favorites = Favorites.shared
     @State private var progress = WatchProgress.shared
@@ -117,16 +140,17 @@ struct SimpleHomeView: View {
                     Shelf(title: "VIT", items: all.vit, width: 260) { PosterLink(show: $0) }
                 }
                 if !all.shows.isEmpty {
-                    Shelf(title: "Sendingar", items: all.shows) { ShowCardLink(show: $0) }
+                    Shelf(title: AppTab.shows.title, items: all.shows) { ShowCardLink(show: $0) }
                 }
             }
         }
-        .task { await load() }
+        .task(id: lists.turn) { await load() }
     }
 
     private func load() async {
-        if case .loaded = state { return await new.refresh() }
-        state = .loading
+        let turn = lists.turn
+        if state.isLoaded, shown == turn { return await new.refresh() }
+        if !state.isLoaded { state = .loading }
         await wait(atMost: 7) {
             async let vit: Void = FeaturedShows.shared.loadVit()
             async let shows: Void = FeaturedShows.shared.loadShows()
@@ -141,7 +165,7 @@ struct SimpleHomeView: View {
         do { vit = try await vitLoad } catch { failure = error }
         do { shows = try await showLoad.filter { $0.kind == .tv } } catch { failure = error }
         if let failure, vit.isEmpty, shows.isEmpty {
-            state = .failed(loadFailureMessage(failure))
+            if !state.isLoaded { state = .failed(loadFailureMessage(failure)) }
             return
         }
         // One from each in turn.
@@ -150,15 +174,20 @@ struct SimpleHomeView: View {
             [children, others].compactMap { $0.indices.contains(index) ? $0[index] : nil }
         }.prefix(5))
         state = .loaded((vit, shows))
+        shown = turn
     }
 }
 
 struct SimpleVitView: View {
     @State private var state: Loadable<[VitShow]> = .loading
     @State private var featured: [Featured] = []
+    @State private var lists = ListAge.shared
+    /// The turn of the lists that the page shows.
+    @State private var shown = 0
     @State private var router = Router.shared
     @State private var favorites = Favorites.shared
     @State private var progress = WatchProgress.shared
+    @State private var new = NewEpisodes.shared
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 36), count: 6)
 
@@ -166,6 +195,7 @@ struct SimpleVitView: View {
         NavigationStack(path: $router.vitPath) {
             SimplePage(state: state, featured: featured, retry: load) { shows in
                 ContinueShelf(items: progress.history.continueWatching.filter(\.isVit), width: 460)
+                NewShelf(episodes: new.vitEpisodes)
                 if !favorites.vitShows.isEmpty {
                     Shelf(title: "Yndis", items: favorites.vitShows, width: 260) { PosterLink(show: $0) }
                 }
@@ -176,61 +206,23 @@ struct SimpleVitView: View {
                 .focusSection()
             }
         }
-        .task { await load() }
+        .task(id: lists.turn) { await load() }
     }
 
     private func load() async {
-        if case .loaded = state { return }
-        state = .loading
+        let turn = lists.turn
+        if state.isLoaded, shown == turn { return await new.refreshVit() }
+        if !state.isLoaded { state = .loading }
         do {
             let shows = try await KVFService.shared.vitShows()
+            // Takes a while the first time, so the row may come after the page.
+            Task { await new.refreshVit() }
             await wait(atMost: 6) { await FeaturedShows.shared.loadVit() }
             featured = FeaturedShows.shared.vit
             state = .loaded(shows)
+            shown = turn
         } catch {
-            state = .failed(loadFailureMessage(error))
-        }
-    }
-}
-
-struct SimpleShowsView: View {
-    @State private var state: Loadable<[Show]> = .loading
-    @State private var featured: [Featured] = []
-    @State private var router = Router.shared
-    @State private var favorites = Favorites.shared
-    @State private var progress = WatchProgress.shared
-    @State private var new = NewEpisodes.shared
-
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 40), count: 4)
-
-    var body: some View {
-        NavigationStack(path: $router.showPath) {
-            SimplePage(state: state, featured: featured, retry: load) { shows in
-                ContinueShelf(items: progress.history.continueWatching.filter { !$0.isVit }, width: 460)
-                NewShelf(episodes: new.episodes.filter { !$0.item.isVit })
-                if !favorites.shows.isEmpty {
-                    Shelf(title: "Yndis", items: favorites.shows) { ShowCardLink(show: $0) }
-                }
-                SectionTitle("Allar sendingar")
-                LazyVGrid(columns: columns, spacing: 40) {
-                    ForEach(shows) { ShowCardLink(show: $0) }
-                }
-                .focusSection()
-            }
-        }
-        .task { await load() }
-    }
-
-    private func load() async {
-        if case .loaded = state { return await new.refresh() }
-        state = .loading
-        do {
-            let shows = try await KVFService.shared.catalogue()
-            await wait(atMost: 6) { await FeaturedShows.shared.loadShows() }
-            featured = FeaturedShows.shared.shows
-            state = .loaded(shows.filter { $0.kind == .tv })
-        } catch {
-            state = .failed(loadFailureMessage(error))
+            if !state.isLoaded { state = .failed(loadFailureMessage(error)) }
         }
     }
 }
@@ -262,13 +254,16 @@ struct SimpleFavoritesView: View {
 }
 
 /// A page that opens with full-screen programmes to leaf through, over its rows.
-private struct SimplePage<Value, Content: View>: View {
+struct SimplePage<Value, Content: View>: View {
     let state: Loadable<Value>
     let featured: [Featured]
     let retry: () async -> Void
     @ViewBuilder let content: (Value) -> Content
 
-    @State private var index = 0
+    @State private var chosen = 0
+
+    /// Newer lists can have fewer to leaf through than the ones before.
+    private var index: Int { min(chosen, max(featured.count - 1, 0)) }
 
     var body: some View {
         Group {
@@ -279,15 +274,16 @@ private struct SimplePage<Value, Content: View>: View {
                 LoadingState(message: message, retry: retry)
             case .loaded(let value):
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 44) {
-                        if !featured.isEmpty { Carousel(featured: featured, index: $index) }
+                    LazyVStack(alignment: .leading, spacing: 44) {
+                        if !featured.isEmpty { Carousel(featured: featured, index: Binding { index } set: { chosen = $0 }) }
                         content(value)
                     }
                     .padding(.horizontal, 90)
                     .padding(.top, featured.isEmpty ? 170 : 0)
                     .padding(.bottom, 80)
                     .background(alignment: .top) {
-                        if !featured.isEmpty { HeroBackdrop(url: featured[index].image, look: .simple) }
+                        if !featured.isEmpty { HeroBackdrop(
+                                url: featured[index].image, look: .simple, titled: featured[index].show.isRadio) }
                     }
                 }
                 .scrollClipDisabled()
@@ -319,7 +315,8 @@ private struct Carousel: View {
                     .font(.system(size: 100, weight: .heavy))
                     .lineLimit(2)
                     .minimumScaleFactor(0.6)
-                    .frame(maxWidth: 1100, alignment: .leading)
+                    // Clear of the picture, which has the title on it too.
+                    .frame(maxWidth: current.show.isRadio ? 900 : 1100, alignment: .leading)
                 Text(current.caption).font(.system(size: 29, weight: .medium)).opacity(0.9)
             }
             .shadow(color: .black.opacity(0.5), radius: 16)
@@ -419,7 +416,7 @@ struct SimpleHeroPage<Content: View>: View {
                         .font(.system(size: 110, weight: .heavy))
                         .lineLimit(2)
                         .minimumScaleFactor(0.5)
-                        .frame(maxWidth: 1200, alignment: .leading)
+                        .frame(maxWidth: show.isRadio ? 900 : 1200, alignment: .leading)
                     if let caption {
                         Text(caption).font(.system(size: 28, weight: .semibold)).opacity(0.9)
                     }
@@ -443,7 +440,7 @@ struct SimpleHeroPage<Content: View>: View {
             }
             .padding(.horizontal, 90)
             .padding(.bottom, 80)
-            .background(alignment: .top) { HeroBackdrop(url: image, look: .simple) }
+            .background(alignment: .top) { HeroBackdrop(url: image, look: .simple, titled: show.isRadio) }
         }
         .task { playFocused = true }
         .scrollClipDisabled()
@@ -498,8 +495,10 @@ private struct Poster: View {
                 .hoverEffect(.highlight)
             Text(title)
                 .font(.system(size: 24, weight: .semibold))
-                .lineLimit(1)
-                .opacity(focused ? 1 : 0)
+                .multilineTextAlignment(.center)
+                // Room for two even when one is enough, so the rows line up.
+                .lineLimit(2, reservesSpace: true)
+                .opacity(focused ? 1 : 0.8)
         }
         .task(id: image) {
             guard let url = image.map(kvfCardImageURL) else { return }
@@ -540,12 +539,16 @@ struct SimpleLiveView: View {
         NavigationStack(path: $router.livePath) {
             VStack(alignment: .leading, spacing: 50) {
                 VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 14) {
-                        if now != nil { Circle().fill(.red).frame(width: 18, height: 18) }
-                        Text(main.name)
+                    // Between programmes only the channel is named: what comes next would
+                    // look like it was on.
+                    if now != nil {
+                        HStack(spacing: 14) {
+                            Circle().fill(.red).frame(width: 18, height: 18)
+                            Text(main.name)
+                        }
+                        .font(.system(size: 29, weight: .bold))
                     }
-                    .font(.system(size: 29, weight: .bold))
-                    Text(now?.title ?? next?.title ?? "Beinleiðis")
+                    Text(now?.title ?? main.name)
                         .font(.system(size: 100, weight: .heavy))
                         .lineLimit(2)
                         .minimumScaleFactor(0.5)
@@ -580,7 +583,7 @@ struct SimpleLiveView: View {
             .padding(.bottom, 50)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             .background {
-                if let image = (now ?? next)?.image {
+                if let image = now?.image {
                     HeroBackdrop(url: image, look: .simple)
                 } else {
                     LinearGradient(
@@ -598,8 +601,7 @@ struct SimpleLiveView: View {
         switch (now, next) {
         case (let now?, let next?): "\(now.time)–\(next.time) · Síðani \(next.title)"
         case (let now?, nil): "Byrjaði kl. \(now.time)"
-        case (nil, let next?): "Byrjar kl. \(next.time)"
-        case (nil, nil): nil
+        case (nil, _): nil
         }
     }
 }

@@ -8,6 +8,8 @@ let kvfRed = Color(red: 0.7, green: 0.13, blue: 0.11)
 struct HeroBackdrop: View {
     let url: URL?
     var look = Look.classic
+    /// Known to have its title written on it, so there is no need to look for one.
+    var titled = false
 
     /// The simple look fills the screen.
     private var height: CGFloat { look == .simple ? 1080 : 860 }
@@ -53,11 +55,11 @@ struct HeroBackdrop: View {
             guard let url else { return image = nil }
             let loaded = await ImageLoader.shared.image(for: url)
             // The simple look writes across the picture; the other one beside it.
-            let titled = look == .simple ? await ImageLoader.shared.hasTitle(url) : false
+            let hasTitle = look == .simple ? (titled ? true : await ImageLoader.shared.hasTitle(url)) : false
             guard !Task.isCancelled else { return }
             withAnimation(.easeIn(duration: 0.3)) {
                 image = loaded
-                hasTitle = titled
+                self.hasTitle = hasTitle
             }
         }
     }

@@ -3,7 +3,7 @@ import KVFKit
 import Observation
 import SwiftUI
 
-enum AppTab: String, Codable { case home, vit, shows, live, favorites, search, settings }
+enum AppTab: String, Codable { case home, vit, shows, radio, live, favorites, search, settings }
 
 /// The order the viewer wants the tabs in. The first one is what the app opens on.
 /// Search and settings are not part of it: they have fixed places. Each look has its
@@ -73,6 +73,7 @@ final class Router {
     var favoritesPath = NavigationPath()
     var vitPath: [VitShow] = []
     var showPath: [Show] = []
+    var radioPath: [Show] = []
     var livePath: [Kind] = []
     var playing: Playable?
 
@@ -84,8 +85,15 @@ final class Router {
     }
 
     func open(_ show: Show) {
-        tab = .shows
-        showPath = [show]
+        switch show.kind {
+        case .tv: (tab, showPath) = (.shows, [show])
+        case .radio: (tab, radioPath) = (.radio, [show])
+        }
+    }
+
+    func open(_ show: VitShow) {
+        tab = .vit
+        vitPath = [show]
     }
 
     func open(_ url: URL) {

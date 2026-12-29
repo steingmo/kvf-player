@@ -1,65 +1,7 @@
 import KVFKit
 import SwiftUI
 
-// MARK: - Sendingar
-
-struct BrowseView: View {
-    @State private var state: Loadable<[Show]> = .loading
-    @State private var router = Router.shared
-    @State private var favorites = Favorites.shared
-    @State private var progress = WatchProgress.shared
-    @State private var new = NewEpisodes.shared
-
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 40), count: 4)
-
-    var body: some View {
-        NavigationStack(path: $router.showPath) {
-            Group {
-                switch state {
-                case .loading:
-                    LoadingState(message: nil) {}
-                case .failed(let message):
-                    LoadingState(message: message) { await load() }
-                case .loaded(let shows):
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 40) {
-                            NewShelf(episodes: new.episodes.filter { !$0.item.isVit })
-                            ContinueShelf(items: progress.history.continueWatching.filter { !$0.isVit })
-                            if !favorites.shows.isEmpty {
-                                Shelf(title: "Yndis", items: favorites.shows) { ShowCardLink(show: $0) }
-                            }
-                            SectionTitle("Allar sendingar")
-                            LazyVGrid(columns: columns, spacing: 40) {
-                                ForEach(shows) { ShowCardLink(show: $0) }
-                            }
-                            .focusSection()
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 40)
-                    }
-                    .scrollClipDisabled()
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(pageBackground.ignoresSafeArea())
-            .navigationDestination(for: Show.self) { ShowView(show: $0) }
-        }
-        .task { await load() }
-    }
-
-    private func load() async {
-        if case .loaded = state { return await new.refresh() }
-        state = .loading
-        do {
-            let shows = try await KVFService.shared.catalogue()
-            // Before anything is shown, so the row does not push the page down under the viewer.
-            await wait(atMost: 4) { await NewEpisodes.shared.refresh() }
-            state = .loaded(shows.filter { $0.kind == .tv })
-        } catch {
-            state = .failed(loadFailureMessage(error))
-        }
-    }
-}
+// MARK: - Programme pages
 
 struct ShowView: View {
     let show: Show
@@ -81,6 +23,11 @@ struct ShowView: View {
         .background(pageBackground.ignoresSafeArea())
         .toolbar(.hidden, for: .tabBar)
         .task(id: show.id) { await load() }
+        .onChange(of: ListAge.shared.turn) {
+            Task {
+                if let newer = try? await KVFService.shared.episodes(feedID: show.feedID) { state = .loaded(newer) }
+            }
+        }
     }
 
     private func load() async {
@@ -137,7 +84,7 @@ private struct ShowPage: View {
             image: detail.image, play: current, namesEpisode: items.count > 1
         ) {
             VStack(alignment: .leading, spacing: 20) {
-                SectionTitle("Partar")
+                SectionTitle(items.isEmpty ? "Eingin partur er tøkur" : "Partar")
                 LazyVStack(spacing: 16) {
                     ForEach(Array(zip(items, detail.episodes)), id: \.0.id) { item, episode in
                         EpisodeRow(item: item, date: episode.date, durationSec: episode.durationSec)
@@ -201,7 +148,7 @@ struct EpisodeRow: View {
                 if let started = progress.item(id: item.id) {
                     ProgressBar(value: started.progress).frame(width: 200)
                 } else if progress.isFinished(item) {
-                    Label("Sædd", systemImage: "checkmark").font(.caption).foregroundStyle(.secondary)
+                    Label(item.isRadio ? "Hoyrd" : "Sædd", systemImage: "checkmark").font(.caption).foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -225,7 +172,7 @@ struct EpisodeCard: View {
                 image: item.image,
                 progress: progress.item(id: item.id)?.progress,
                 badge: isRecent(date) && !finished ? "NÝTT" : nil,
-                symbol: item.isVit ? vitSymbol : showSymbol)
+                symbol: item.symbol)
         }
         .buttonStyle(.borderless)
     }
@@ -236,9 +183,13 @@ struct EpisodeCard: View {
 struct VitBrowseView: View {
     @State private var state: Loadable<[VitShow]> = .loading
     @State private var featured: VitShowDetail?
+    @State private var lists = ListAge.shared
+    /// The turn of the lists that the page shows.
+    @State private var shown = 0
     @State private var router = Router.shared
     @State private var favorites = Favorites.shared
     @State private var progress = WatchProgress.shared
+    @State private var new = NewEpisodes.shared
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 40), count: 4)
 
@@ -265,7 +216,7 @@ struct VitBrowseView: View {
             .background(pageBackground.ignoresSafeArea())
             .navigationDestination(for: VitShow.self) { VitShowView(show: $0) }
         }
-        .task { await load() }
+        .task(id: lists.turn) { await load() }
     }
 
     private func hero(_ detail: VitShowDetail, @ViewBuilder content: @escaping () -> some View) -> some View {
@@ -288,6 +239,7 @@ struct VitBrowseView: View {
     private func shelves(_ shows: [VitShow]) -> some View {
         VStack(alignment: .leading, spacing: 40) {
             ContinueShelf(items: progress.history.continueWatching.filter(\.isVit))
+            NewShelf(episodes: new.vitEpisodes)
             if !favorites.vitShows.isEmpty {
                 Shelf(title: "Yndis", items: favorites.vitShows) { VitLink(show: $0) }
             }
@@ -300,15 +252,19 @@ struct VitBrowseView: View {
     }
 
     private func load() async {
-        if case .loaded = state { return }
-        state = .loading
+        let turn = lists.turn
+        if state.isLoaded, shown == turn { return await new.refreshVit() }
+        if !state.isLoaded { state = .loading }
         do {
             let shows = try await KVFService.shared.vitShows()
+            // Takes a while the first time, so the row may come after the page.
+            Task { await new.refreshVit() }
             // Found before anything is shown, so the page does not jump under the viewer.
-            featured = await pickFeatured()
+            featured = await pickFeatured() ?? featured
             state = .loaded(shows)
+            shown = turn
         } catch {
-            state = .failed(loadFailureMessage(error))
+            if !state.isLoaded { state = .failed(loadFailureMessage(error)) }
         }
     }
 
@@ -361,6 +317,11 @@ struct VitShowView: View {
         .background(pageBackground.ignoresSafeArea())
         .toolbar(.hidden, for: .tabBar)
         .task(id: show.path) { await load() }
+        .onChange(of: ListAge.shared.turn) {
+            Task {
+                if let newer = try? await KVFService.shared.vitShow(show) { state = .loaded(newer) }
+            }
+        }
     }
 
     private func page(_ detail: VitShowDetail) -> some View {

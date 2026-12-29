@@ -7,7 +7,9 @@ extension AppTab {
         switch self {
         case .home: "Heim"
         case .vit: "VIT"
-        case .shows: "Sendingar"
+        // KVF's own names for its television and radio programmes.
+        case .shows: "Sjón"
+        case .radio: "Ljóð"
         case .live: "Beinleiðis"
         case .favorites: "Yndis"
         case .search: "Leita"
@@ -20,6 +22,7 @@ extension AppTab {
         case .home: "house"
         case .vit: "face.smiling"
         case .shows: "rectangle.stack"
+        case .radio: radioSymbol
         case .live: "tv"
         case .favorites: "heart"
         case .search: "magnifyingglass"

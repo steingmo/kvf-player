@@ -13,22 +13,23 @@ struct SearchView: View {
     var body: some View {
         NavigationStack {
             ScrollView { results.padding(.horizontal, 80).padding(.vertical, 40) }
-                .searchable(text: $query, prompt: "Leita í VIT og Sendingum")
+                .searchable(text: $query, prompt: "Leita í VIT, Sjón og Ljóð")
                 .navigationDestination(for: VitShow.self) { VitShowView(show: $0) }
                 .navigationDestination(for: Show.self) { ShowView(show: $0) }
         }
-        .task { await load() }
+        .task(id: ListAge.shared.turn) { await load() }
     }
 
     @ViewBuilder private var results: some View {
         let vitHits = vit.filter { matchesSearch($0.title, query) }
-        let showHits = shows.filter { matchesSearch($0.title, query) }
+        let hits = shows.filter { matchesSearch($0.title, query) }
+        let (showHits, radioHits) = (hits.filter { $0.kind == .tv }, hits.filter { $0.kind == .radio })
 
         if let failure, vit.isEmpty, shows.isEmpty {
             LoadingState(message: failure) { await load() }
         } else if query.trimmingCharacters(in: .whitespaces).isEmpty {
             Text("Skriva heitið á eini sending.").foregroundStyle(.secondary)
-        } else if vitHits.isEmpty, showHits.isEmpty {
+        } else if vitHits.isEmpty, hits.isEmpty {
             if loading {
                 ProgressView()
             } else {
@@ -45,16 +46,22 @@ struct SearchView: View {
                     }
                     .focusSection()
                 }
-                if !showHits.isEmpty {
-                    VStack(alignment: .leading, spacing: 30) {
-                        SectionTitle("Sendingar")
-                        LazyVGrid(columns: columns, spacing: 40) {
-                            ForEach(showHits) { ShowCardLink(show: $0) }
-                        }
-                    }
-                    .focusSection()
+                showResults(AppTab.shows.title, showHits)
+                showResults(AppTab.radio.title, radioHits)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func showResults(_ title: String, _ hits: [Show]) -> some View {
+        if !hits.isEmpty {
+            VStack(alignment: .leading, spacing: 30) {
+                SectionTitle(title)
+                LazyVGrid(columns: columns, spacing: 40) {
+                    ForEach(hits) { ShowCardLink(show: $0) }
                 }
             }
+            .focusSection()
         }
     }
 
@@ -65,7 +72,7 @@ struct SearchView: View {
         async let vitLoad = KVFService.shared.vitShows()
         async let showLoad = KVFService.shared.catalogue()
         do { vit = try await vitLoad } catch { failure = loadFailureMessage(error) }
-        do { shows = try await showLoad.filter { $0.kind == .tv } } catch { failure = loadFailureMessage(error) }
+        do { shows = try await showLoad } catch { failure = loadFailureMessage(error) }
         loading = false
     }
 }

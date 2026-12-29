@@ -102,17 +102,49 @@ public func buildCatalogue(hubHTML: String, kindByTitle: [String: Kind]) -> [Sho
         .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
 }
 
-private let newestRE = rx("<h3>\\s*Nýggjasta\\s*</h3>(.*?)(?:<h3>|$)")
+/// One of the rows on KVF's TV and radio pages, such as "Samfelag" or "Tónleikur".
+public struct ShowSection: Identifiable, Hashable, Sendable {
+    public let title: String
+    public let shows: [Show]
 
-/// The programmes KVF lists under "Nýggjasta" on its TV page, in its order.
-public func parseNewestShows(_ html: String, in catalogue: [Show]) -> [Show] {
-    guard let section = group(newestRE, html) else { return [] }
+    public var id: String { title }
+}
+
+private let headingRE = rx("<h3>(.*?)</h3>")
+
+/// The rows on KVF's page for this kind, in its order. Rows without any programme from
+/// the catalogue are left out.
+public func parseSections(_ html: String, kind: Kind, in catalogue: [Show]) -> [ShowSection] {
     let byTitle = Dictionary(
-        catalogue.filter { $0.kind == .tv }.map { (normalizeTitle($0.title), $0) },
+        catalogue.filter { $0.kind == kind }.map { (normalizeTitle($0.title), $0) },
         uniquingKeysWith: { first, _ in first })
-    return extractAnchors(section)
-        .filter { $0.href.contains("/sending/") }
-        .compactMap { byTitle[normalizeTitle($0.text)] }
+    let headings = html.matches(of: headingRE)
+    var titles = Set<String>()
+
+    return headings.indices.compactMap { index in
+        let end = index + 1 < headings.count ? headings[index + 1].range.lowerBound : html.endIndex
+        let title = stripTags(headings[index][1].substring ?? "")
+        var seen = Set<String>()
+        // Every programme is linked twice, by its picture and by its name.
+        let shows = extractAnchors(String(html[headings[index].range.upperBound..<end]))
+            .filter { $0.href.contains("/sending/") }
+            .compactMap { byTitle[normalizeTitle($0.text)] }
+            .filter { seen.insert($0.id).inserted }
+        guard !title.isEmpty, !shows.isEmpty, titles.insert(title).inserted else { return nil }
+        return ShowSection(title: title, shows: shows)
+    }
+}
+
+private let newestTitle = "Nýggjasta"
+
+/// The programmes KVF lists under "Nýggjasta" on its page for this kind, in its order.
+public func parseNewestShows(_ html: String, kind: Kind = .tv, in catalogue: [Show]) -> [Show] {
+    parseSections(html, kind: kind, in: catalogue).first { $0.title == newestTitle }?.shows ?? []
+}
+
+extension [ShowSection] {
+    /// Only the rows about something: not the newest, nor the two that list everything.
+    public var topics: [ShowSection] { filter { $0.title != newestTitle && !$0.title.hasPrefix("Listi ") } }
 }
 
 // MARK: - Podcast feed

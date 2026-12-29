@@ -230,12 +230,30 @@ do {
         others: [new("c", 0), new("b", 3), new("seen", 1), new("half", 1)], history: seen, now: now)
     check("new episodes: favourites first, newest first, nothing old, seen or twice",
           row.map(\.item.showTitle) == ["b", "a", "c"])
+    check("new episodes can reach further back",
+          arrangeNew(favorites: [], others: [new("old", 20), new("older", 70)], history: seen, now: now, days: 60)
+              .map(\.item.showTitle) == ["old"])
     check("recent dates", formatRecentDate(now, now: now) == "í dag"
         && formatRecentDate(now.addingTimeInterval(-3600), now: now) == "í gjár"
         && formatRecentDate(now.addingTimeInterval(-3 * 86400), now: now) == "26. desember")
     let html = #"<h3>Nýggjasta</h3><a href="/sjon/sending/b"><img></a><a href="/sjon/sending/b">B  &amp; b</a><h3>Annað</h3><a href="/sjon/sending/a">A</a>"#
     let catalogue = ["A", "B & B"].map { Show(feedID: $0, title: $0, kind: .tv) }
     check("KVF's newest list stops at the next heading", parseNewestShows(html, in: catalogue).map(\.title) == ["B & B"])
+
+    let ljod = #"<h3>Nýggjasta</h3><a href="/ljod/sending/b">B</a><h3> Søga &amp; vitan </h3><a href="/ljod/sending/a"><img></a><a href="/ljod/sending/a">A</a><a href="/ljod/sending/b">B</a><h3>Tómt</h3><a href="/ljod/sending/x">X</a><h3>Listi A-K</h3><a href="/ljod/sending/a">A</a>"#
+    let radio = ["A", "B"].map { Show(feedID: $0, title: $0, kind: .radio) }
+    let topics = parseSections(ljod, kind: .radio, in: radio).topics
+    check("radio topics leave out the newest, the empty and the full lists", topics.map(\.title) == ["Søga & vitan"])
+    check("a topic lists each programme once", topics.first?.shows.map(\.title) == ["A", "B"])
+    check("the newest on the radio page", parseNewestShows(ljod, kind: .radio, in: radio).map(\.title) == ["B"])
+
+    func item(_ kind: Kind, _ file: String) -> WatchItem {
+        WatchItem(show: Show(feedID: "1", title: "s", kind: kind), episode: Episode(
+            id: "1", title: "e", date: nil, durationSec: 0, description: "",
+            mediaURL: URL(string: "https://kvf.fo/\(file)")!, kind: kind), image: nil)
+    }
+    check("sound and picture are told apart by the file",
+          item(.radio, "a.high.m4a").isAudio && !item(.radio, "a.480.mp4").isAudio && item(.radio, "a.480.mp4").isRadio)
 }
 check("outside VIT the newest comes first even when it is old",
       upNext.upNext(showID: talk.id, among: talks, newest: longAgo)?.title == "2")
@@ -460,6 +478,17 @@ if CommandLine.arguments.contains("--live") {
         let parts = try await KVFService.shared.vitShow(long).episodes
         check("every episode is listed, not just the first page", parts.count > 12 && Set(parts.map(\.id)).count == parts.count)
         print("     \(parts.count) episodes, \(parts.last?.title ?? "-") last, \(Int(Date().timeIntervalSince(began) * 1000)) ms")
+
+        let newestVit = try await KVFService.shared.newestVitEpisodes()
+        check("VIT programmes have dated episodes", newestVit.count > vit.count / 2)
+
+        for kind in [Kind.tv, .radio] {
+            let topics = try await KVFService.shared.topics(kind: kind)
+            check("KVF's \(kind.rawValue) page has topics", topics.count > 5)
+            print("     " + topics.map { "\($0.title) \($0.shows.count)" }.joined(separator: ", "))
+        }
+        let newestRadio = try await KVFService.shared.newestShows(kind: .radio)
+        check("KVF's newest radio programmes parse", newestRadio.count > 3)
 
         let newest = try await KVFService.shared.newestShows()
         let started = Date()

@@ -16,6 +16,7 @@ struct KVFTVApp: App {
 
 struct RootView: View {
     @State private var router = Router.shared
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         let look = LookSetting.shared.look
@@ -28,6 +29,7 @@ struct RootView: View {
                 PlayerScreen(playable: playable).id(playable.id)
             }
             .onOpenURL { router.open($0) }
+            .onChange(of: phase) { if phase == .active { Task { await ListAge.shared.check() } } }
     }
 }
 
@@ -88,11 +90,11 @@ private struct Pages: View {
         case (.search, _): SearchView()
         case (.settings, _): SettingsView()
         case (.vit, .classic): VitBrowseView()
-        case (.shows, .classic): BrowseView()
         case (.live, .classic): LiveBrowseView()
         case (.vit, .simple): SimpleVitView()
-        case (.shows, .simple): SimpleShowsView()
         case (.live, .simple): SimpleLiveView()
+        case (.shows, _): ShowsBrowseView(kind: .tv)
+        case (.radio, _): ShowsBrowseView(kind: .radio)
         case (.home, _): SimpleHomeView()
         case (.favorites, _): SimpleFavoritesView()
         }
@@ -117,6 +119,8 @@ enum Loadable<Value> {
     case loading
     case failed(String)
     case loaded(Value)
+
+    var isLoaded: Bool { if case .loaded = self { true } else { false } }
 }
 
 struct LoadingState: View {

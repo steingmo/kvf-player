@@ -53,6 +53,21 @@ public struct WatchItem: Codable, Hashable, Identifiable, Sendable {
         if case .vit = source { true } else { false }
     }
 
+    /// Belongs to a radio programme.
+    public var isRadio: Bool {
+        if case .show(let show, _, _) = source { show.kind == .radio } else { false }
+    }
+
+    /// Belongs to a television programme for grown-ups.
+    public var isTV: Bool { !isVit && !isRadio }
+
+    /// Sound without a picture. A few radio programmes have episodes on video, and the
+    /// other way round, so this goes by the file.
+    public var isAudio: Bool {
+        guard case .show(_, _, let mediaURL) = source else { return false }
+        return ["m4a", "mp3", "aac"].contains(mediaURL.pathExtension.lowercased())
+    }
+
     public var progress: Double { duration > 0 ? min(1, position / duration) : 0 }
 }
 
@@ -121,9 +136,9 @@ public func episode(after item: WatchItem, among episodes: [WatchItem]) -> Watch
 }
 
 /// Sent within the last two weeks.
-public func isRecent(_ date: Date?, now: Date = Date()) -> Bool {
+public func isRecent(_ date: Date?, now: Date = Date(), days: Double = 14) -> Bool {
     guard let date else { return false }
-    return date > now.addingTimeInterval(-14 * 24 * 3600)
+    return date > now.addingTimeInterval(-days * 24 * 3600)
 }
 
 @Observable

@@ -83,6 +83,12 @@ public func addDays(_ days: Int, to dateString: String) -> String {
     return isoFormatter.string(from: moved)
 }
 
+/// "15:50", in Faroese time like the schedules.
+public func formatClock(_ date: Date) -> String {
+    let parts = faroeseCalendar.dateComponents([.hour, .minute], from: date)
+    return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+}
+
 /// "mánadagur 18. august" — the guide's day header.
 public func formatGuideDate(_ dateString: String) -> String {
     guard let date = isoFormatter.date(from: dateString) else { return dateString }

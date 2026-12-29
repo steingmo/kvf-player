@@ -79,9 +79,7 @@ struct LiveBrowseView: View {
     }
 
     private func sending(_ channel: Channel) -> String? {
-        let (now, next) = OnAir.shared.nowAndNext(on: channel)
-        if let now { return "Nú: \(now.title)" }
-        return next.map { "Kl. \($0.time): \($0.title)" }
+        OnAir.shared.nowAndNext(on: channel).now.map { "Nú: \($0.title)" }
     }
 }
 
@@ -108,16 +106,18 @@ private struct MainChannel: View {
                     .background(.white, in: Capsule())
             }
             Spacer()
-            Text(now?.title ?? next?.title ?? "Beinleiðis")
-                .font(.system(size: 66, weight: .heavy))
-                .lineLimit(2)
-                .minimumScaleFactor(0.6)
-            if let subtitle = (now ?? next)?.subtitle, !subtitle.isEmpty {
-                Text(subtitle).font(.system(size: 28)).lineLimit(1).opacity(0.85)
-            }
-            Spacer()
-            HStack(spacing: 24) {
-                if let now {
+            // Between programmes there is nothing to name: what comes next would look
+            // like it was on, and is in the list beside.
+            if let now {
+                Text(now.title)
+                    .font(.system(size: 66, weight: .heavy))
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.6)
+                if !now.subtitle.isEmpty {
+                    Text(now.subtitle).font(.system(size: 28)).lineLimit(1).opacity(0.85)
+                }
+                Spacer()
+                HStack(spacing: 24) {
                     Text(now.time)
                     if let next, let progress = OnAir.shared.progress(on: channel) {
                         Capsule().fill(.white.opacity(0.3))
@@ -127,12 +127,10 @@ private struct MainChannel: View {
                             .frame(height: 10)
                         Text(next.time)
                     }
-                } else if let next {
-                    Text("Byrjar kl. \(next.time)")
                 }
+                .font(.system(size: 26, weight: .semibold))
+                .monospacedDigit()
             }
-            .font(.system(size: 26, weight: .semibold))
-            .monospacedDigit()
         }
         .foregroundStyle(.white)
         .padding(44)
@@ -147,9 +145,7 @@ private struct LaterToday: View {
     let channel: Channel
 
     var body: some View {
-        // The one on the big card when nothing is on yet is not repeated here.
-        let started = OnAir.shared.nowAndNext(on: channel).now != nil
-        let later = OnAir.shared.upcoming(on: channel).dropFirst(started ? 0 : 1).prefix(3)
+        let later = OnAir.shared.upcoming(on: channel).prefix(3)
 
         VStack(alignment: .leading, spacing: 0) {
             if !later.isEmpty {
@@ -199,6 +195,7 @@ struct ChannelLogo: View {
     let channel: Channel
     /// Room around the logo, for shapes that cut the corners.
     var inset: CGFloat = 0
+    var scale: CGFloat = 1
 
     /// KVF's channels have no logos of their own and share the company's.
     static func isKVF(_ channel: Channel) -> Bool { ChannelLogo(channel: channel).art.name == "kvf" }
@@ -207,7 +204,7 @@ struct ChannelLogo: View {
         Image("Logos/\(art.name)")
             .resizable()
             .scaledToFit()
-            .frame(maxWidth: 250, maxHeight: art.name == "kvf" ? 150 : 110)
+            .frame(maxWidth: 250 * scale, maxHeight: (art.name == "kvf" ? 150 : 110) * scale)
             .padding(inset)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(art.backdrop)
