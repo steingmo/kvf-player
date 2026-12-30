@@ -77,9 +77,21 @@ private struct Pages: View {
         }
     }
 
+    /// The size the bar gives its own symbols, but in one tone: in its usual two, the
+    /// television is white on white in focus.
+    private static let plainSymbol = UIImage.SymbolConfiguration(pointSize: 26, weight: .semibold)
+        .applying(UIImage.SymbolConfiguration.preferringMonochrome())
+
     @ViewBuilder
     private func label(_ tab: AppTab) -> some View {
-        if look == .classic, order.tabs.contains(tab) {
+        if look == .classic, tab == .live || tab == .liveRadio {
+            // The full names push Stillingar off the end of the bar.
+            Label {
+                Text(tab == .live ? "Sjónvarp" : "Útvarp")
+            } icon: {
+                Image(uiImage: UIImage(systemName: tab.symbol, withConfiguration: Self.plainSymbol)!)
+            }
+        } else if look == .classic, order.tabs.contains(tab) {
             Text(tab.title)
         } else {
             Label(tab.title, systemImage: tab.symbol)
@@ -93,9 +105,11 @@ private struct Pages: View {
         case (.settings, _): SettingsView()
         case (.lock, _): LockedView()
         case (.vit, .classic): VitBrowseView()
-        case (.live, .classic): LiveBrowseView()
+        case (.live, .classic): LiveBrowseView(kind: .tv)
+        case (.liveRadio, .classic): LiveBrowseView(kind: .radio)
         case (.vit, .simple): SimpleVitView()
-        case (.live, .simple): SimpleLiveView()
+        case (.live, .simple): SimpleLiveView(kind: .tv)
+        case (.liveRadio, .simple): SimpleLiveView(kind: .radio)
         case (.shows, _): ShowsBrowseView(kind: .tv)
         case (.radio, _): ShowsBrowseView(kind: .radio)
         case (.home, _): SimpleHomeView()

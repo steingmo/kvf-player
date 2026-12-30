@@ -3,17 +3,20 @@ import SwiftUI
 
 // MARK: - Beinleiðis
 
-/// KVF Sjónvarp first and largest, with what is on and what comes later; then KVF's
-/// other channels; then everyone else's radio.
+/// Television or radio. KVF's main channel first and largest, with what is on and what
+/// comes later; then KVF's other channels; then, for radio, everyone else's stations.
 struct LiveBrowseView: View {
+    let kind: Kind
+
     @State private var router = Router.shared
 
-    private let main = liveLineup[0]
-    private var kvf: [Channel] { liveLineup.dropFirst().filter { ChannelLogo.isKVF($0) } }
-    private var others: [Channel] { liveLineup.filter { !ChannelLogo.isKVF($0) } }
+    private var lineup: [Channel] { liveLineup.filter { $0.kind == kind } }
+    private var main: Channel { lineup[0] }
+    private var kvf: [Channel] { lineup.dropFirst().filter { ChannelLogo.isKVF($0) } }
+    private var others: [Channel] { lineup.filter { !ChannelLogo.isKVF($0) } }
 
     var body: some View {
-        NavigationStack(path: $router.livePath) {
+        NavigationStack(path: kind == .tv ? $router.livePath : $router.liveRadioPath) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 44) {
                     HStack(alignment: .top, spacing: 60) {
@@ -23,7 +26,7 @@ struct LiveBrowseView: View {
                     }
                     .focusSection()
 
-                    LazyVGrid(columns: columns(3), spacing: 34) {
+                    LazyVGrid(columns: columns(2), spacing: 34) {
                         ForEach(kvf) { channel in
                             Button { router.playing = .live(channel) } label: {
                                 WideCard(title: channel.name, subtitle: sending(channel) ?? channel.tagline) {
@@ -34,28 +37,24 @@ struct LiveBrowseView: View {
                             }
                             .buttonStyle(.card)
                         }
-                        NavigationLink(value: Kind.radio) {
-                            WideCard(title: "Útvarpsskrá", subtitle: "Útvarp Føroya") {
-                                Image(systemName: "calendar").font(.system(size: 54)).frame(width: 112)
-                            }
-                        }
-                        .buttonStyle(.card)
                     }
                     .focusSection()
 
-                    VStack(alignment: .leading, spacing: 24) {
-                        SectionTitle("Aðrar útvarpsstøðir")
-                        LazyVGrid(columns: columns(6), spacing: 34) {
-                            ForEach(others) { channel in
-                                Button { router.playing = .live(channel) } label: {
-                                    ChannelLogo(channel: channel).frame(height: 170)
+                    if !others.isEmpty {
+                        VStack(alignment: .leading, spacing: 24) {
+                            SectionTitle("Aðrar útvarpsstøðir")
+                            LazyVGrid(columns: columns(6), spacing: 34) {
+                                ForEach(others) { channel in
+                                    Button { router.playing = .live(channel) } label: {
+                                        ChannelLogo(channel: channel).frame(height: 170)
+                                    }
+                                    .buttonStyle(.card)
+                                    .accessibilityLabel(channel.name)
                                 }
-                                .buttonStyle(.card)
-                                .accessibilityLabel(channel.name)
                             }
                         }
+                        .focusSection()
                     }
-                    .focusSection()
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 30)
@@ -160,8 +159,10 @@ private struct LaterToday: View {
                     .padding(.vertical, 18)
                 }
             }
-            NavigationLink(value: Kind.tv) { Label("Sjónvarpsskrá", systemImage: "calendar") }
-                .padding(.top, 24)
+            NavigationLink(value: channel.kind) {
+                Label(channel.kind == .tv ? "Sjónvarpsskrá" : "Útvarpsskrá", systemImage: "calendar")
+            }
+            .padding(.top, 24)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

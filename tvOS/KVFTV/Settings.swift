@@ -10,7 +10,8 @@ extension AppTab {
         // KVF's own names for its television and radio programmes.
         case .shows: "Sjón"
         case .radio: "Ljóð"
-        case .live: "Beinleiðis"
+        case .live: "Beinleiðis sjónvarp"
+        case .liveRadio: "Beinleiðis útvarp"
         case .favorites: "Yndis"
         case .search: "Leita"
         case .settings: "Stillingar"
@@ -23,8 +24,9 @@ extension AppTab {
         case .home: "house"
         case .vit: "face.smiling"
         case .shows: "rectangle.stack"
-        case .radio: radioSymbol
+        case .radio: "headphones"
         case .live: "tv"
+        case .liveRadio: radioSymbol
         case .favorites: "heart"
         case .search: "magnifyingglass"
         case .settings: "gearshape"

@@ -540,16 +540,19 @@ extension Favorites {
 
 // MARK: Beinleiðis
 
-/// What is on television now, across the whole screen, with the other channels under it.
+/// What is on television or radio now, across the whole screen, with the other channels under it.
 struct SimpleLiveView: View {
+    let kind: Kind
+
     @State private var router = Router.shared
 
-    private let main = liveLineup[0]
+    private var lineup: [Channel] { liveLineup.filter { $0.kind == kind } }
+    private var main: Channel { lineup[0] }
 
     var body: some View {
         let (now, next) = OnAir.shared.nowAndNext(on: main)
 
-        NavigationStack(path: $router.livePath) {
+        NavigationStack(path: kind == .tv ? $router.livePath : $router.liveRadioPath) {
             VStack(alignment: .leading, spacing: 50) {
                 VStack(alignment: .leading, spacing: 14) {
                     // Between programmes only the channel is named: what comes next would
@@ -570,9 +573,10 @@ struct SimpleLiveView: View {
                         Text(times).font(.system(size: 29, weight: .medium)).monospacedDigit().opacity(0.9)
                     }
                     HStack(spacing: 26) {
-                        Button { router.playing = .live(main) } label: { Label("Hygg nú", systemImage: "play.fill") }
-                        NavigationLink(value: Kind.tv) { Label("Sjónvarpsskrá", systemImage: "calendar") }
-                        NavigationLink(value: Kind.radio) { Label("Útvarpsskrá", systemImage: "calendar") }
+                        Button { router.playing = .live(main) } label: { Label(kind == .tv ? "Hygg nú" : "Lurta nú", systemImage: "play.fill") }
+                        NavigationLink(value: kind) {
+                            Label(kind == .tv ? "Sjónvarpsskrá" : "Útvarpsskrá", systemImage: "calendar")
+                        }
                     }
                     .padding(.top, 14)
                 }
@@ -582,7 +586,7 @@ struct SimpleLiveView: View {
 
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 44) {
-                        ForEach(liveLineup.dropFirst()) { channel in
+                        ForEach(lineup.dropFirst()) { channel in
                             Button(channel.name) { router.playing = .live(channel) }
                                 .buttonStyle(RoundChannelStyle(channel: channel))
                         }

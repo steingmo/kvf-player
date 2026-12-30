@@ -148,7 +148,11 @@ struct EpisodeRow: View {
                 if let started = progress.item(id: item.id) {
                     ProgressBar(value: started.progress).frame(width: 200)
                 } else if progress.isFinished(item) {
-                    Label(item.isRadio ? "Hoyrd" : "Sædd", systemImage: "checkmark").font(.caption).foregroundStyle(.secondary)
+                    // Only the mark is shown; VoiceOver still reads the word.
+                    Label(item.isRadio ? "Hoyrd" : "Sædd", systemImage: "checkmark")
+                        .labelStyle(.iconOnly)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -168,10 +172,11 @@ struct EpisodeCard: View {
         EpisodeButton(item: item) {
             MediaCard(
                 title: item.title,
-                subtitle: [date.map(formatDate), finished ? "Sædd" : nil].compactMap(\.self).joined(separator: " · "),
+                subtitle: date.map(formatDate),
                 image: item.image,
                 progress: progress.item(id: item.id)?.progress,
                 badge: isRecent(date) && !finished ? "NÝTT" : nil,
+                seen: finished,
                 symbol: item.symbol)
         }
         .buttonStyle(.borderless)

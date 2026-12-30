@@ -105,6 +105,7 @@ struct MediaCard: View {
     let image: URL?
     var progress: Double?
     var badge: String?
+    var seen = false
     let symbol: String
 
     var body: some View {
@@ -133,7 +134,12 @@ struct MediaCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.system(size: 26, weight: .semibold))
                 // Kept when empty, so a row's pictures and titles line up.
-                Text(subtitle ?? " ").font(.system(size: 23)).foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    Text(subtitle ?? " ")
+                    if seen { Image(systemName: "checkmark").accessibilityLabel("Sædd") }
+                }
+                .font(.system(size: 23))
+                .foregroundStyle(.secondary)
             }
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)

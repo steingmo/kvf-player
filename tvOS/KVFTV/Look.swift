@@ -28,8 +28,8 @@ enum Look: String, CaseIterable, Identifiable {
     /// The pages in their standard order, without search and settings.
     var pages: [AppTab] {
         switch self {
-        case .classic: [.vit, .shows, .radio, .live]
-        case .simple: [.home, .vit, .shows, .radio, .live, .favorites]
+        case .classic: [.vit, .shows, .radio, .live, .liveRadio]
+        case .simple: [.home, .vit, .shows, .radio, .live, .liveRadio, .favorites]
         }
     }
 

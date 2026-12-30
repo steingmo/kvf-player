@@ -4,7 +4,7 @@ import Observation
 import SwiftUI
 import TVServices
 
-enum AppTab: String, Codable { case home, vit, shows, radio, live, favorites, search, settings, lock }
+enum AppTab: String, Codable { case home, vit, shows, radio, live, liveRadio, favorites, search, settings, lock }
 
 /// The order the viewer wants the tabs in. The first one is what the app opens on.
 /// Search and settings are not part of it: they have fixed places. Each look has its
@@ -29,7 +29,12 @@ final class TabOrder {
 
     /// Tolerates anything an older or newer version may have saved.
     private static func saved(for look: Look) -> [AppTab] {
-        let saved = (UserDefaults.standard.stringArray(forKey: key(for: look)) ?? []).compactMap(AppTab.init)
+        var saved = (UserDefaults.standard.stringArray(forKey: key(for: look)) ?? []).compactMap(AppTab.init)
+        // Live radio used to be on the live television page: an order from then gets
+        // it next to that page rather than last.
+        if let live = saved.firstIndex(of: .live), !saved.contains(.liveRadio) {
+            saved.insert(.liveRadio, at: live + 1)
+        }
         var tabs: [AppTab] = []
         for tab in saved + look.pages where look.pages.contains(tab) && !tabs.contains(tab) {
             tabs.append(tab)
@@ -76,6 +81,7 @@ final class Router {
     var showPath: [Show] = []
     var radioPath: [Show] = []
     var livePath: [Kind] = []
+    var liveRadioPath: [Kind] = []
     var playing: Playable?
 
     /// What Back does once there is nothing further back on the page: return to the
@@ -100,7 +106,7 @@ final class Router {
     private func modeChanged() {
         homePath = NavigationPath()
         favoritesPath = NavigationPath()
-        (vitPath, showPath, radioPath, livePath) = ([], [], [], [])
+        (vitPath, showPath, radioPath, livePath, liveRadioPath) = ([], [], [], [], [])
         tab = Self.startPage
         TVTopShelfContentProvider.topShelfContentDidChange()
     }
