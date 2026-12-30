@@ -1,7 +1,17 @@
 import AVKit
 import KVFKit
+import MediaPlayer
 import SwiftUI
 import TVServices
+
+/// What the system is told about radio and radio programmes.
+struct SoundInfo {
+    let title: String
+    let artist: String
+    let live: Bool
+    /// Play (true), pause (false), or whichever it is not doing (nil).
+    let play: @MainActor (Bool?) -> Void
+}
 
 /// An AVPlayer that says what went wrong, and reports how far it has got.
 @Observable
@@ -19,6 +29,10 @@ final class StreamPlayer {
     private(set) var phase: Phase = .loading
 
     @ObservationIgnored private var live = false
+    /// Makes the app the one that is playing, in the system's eyes. AVPlayerViewController
+    /// does that for the picture, but the radio screen is our own, and without it the
+    /// remote's volume buttons turn the television up and down instead of the AirPlay speaker.
+    @ObservationIgnored private var session: MPNowPlayingSession?
     /// Starts over with the next address, while there is one.
     @ObservationIgnored private var tryNext: (() -> Void)?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
@@ -32,7 +46,7 @@ final class StreamPlayer {
 
     /// Plays the first of the addresses that answers.
     func load(
-        _ urls: [URL], live: Bool, sound: Bool, from start: Double = 0, onProgress: ((Double, Double) -> Void)? = nil
+        _ urls: [URL], live: Bool, sound: SoundInfo?, from start: Double = 0, onProgress: ((Double, Double) -> Void)? = nil
     ) {
         stop()
         self.live = live
@@ -45,9 +59,10 @@ final class StreamPlayer {
         // Radio goes where the viewer sends their music and podcasts, with the AirPlay
         // button. Everything with a picture stays with the television.
         try? AVAudioSession.sharedInstance().setCategory(
-            .playback, mode: .default, policy: sound ? .longFormAudio : .default)
+            .playback, mode: .default, policy: sound == nil ? .default : .longFormAudio)
 
         let item = AVPlayerItem(url: url)
+        if let sound { announce(sound, item) } else { session = nil }
         statusObservation = item.observe(\.status) { [weak self] item, _ in
             Task { @MainActor in await self?.statusChanged(item, start: start, onProgress: onProgress) }
         }
@@ -117,6 +132,43 @@ final class StreamPlayer {
         player.replaceCurrentItem(with: nil)
     }
 
+    /// When the screen goes away.
+    func close() {
+        stop()
+        session = nil
+    }
+
+    private func announce(_ sound: SoundInfo, _ item: AVPlayerItem) {
+        item.nowPlayingInfo = [
+            MPMediaItemPropertyTitle: sound.title,
+            MPMediaItemPropertyArtist: sound.artist,
+            MPNowPlayingInfoPropertyIsLiveStream: sound.live,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+        ]
+        guard session == nil else { return }
+        let session = MPNowPlayingSession(players: [player])
+        session.automaticallyPublishesNowPlayingInfo = true
+        let center = session.remoteCommandCenter
+        for (command, wanted) in [
+            (center.playCommand, true), (center.pauseCommand, false), (center.togglePlayPauseCommand, nil),
+        ] as [(MPRemoteCommand, Bool?)] {
+            command.addTarget { _ in
+                Task { @MainActor in sound.play(wanted) }
+                return .success
+            }
+        }
+        if !sound.live {
+            for (command, seconds) in [(center.skipBackwardCommand, -30.0), (center.skipForwardCommand, 30.0)] {
+                command.preferredIntervals = [30]
+                command.addTarget { [weak self] _ in
+                    Task { @MainActor in self?.skip(seconds) }
+                    return .success
+                }
+            }
+        }
+        self.session = session
+    }
+
     private func finish(_ item: AVPlayerItem) {
         guard !live, player.currentItem === item else { return }
         stop()
@@ -142,6 +194,7 @@ final class StreamPlayer {
             tryNext = nil
             phase = .ready
             player.play()
+            _ = await session?.becomeActiveIfPossible()
         case .failed:
             fail(item.error, item: item)
         default:
@@ -179,6 +232,7 @@ struct PlayerScreen: View {
 
     @State private var stream = StreamPlayer()
     @State private var paused = false
+    @State private var toggled = Date.distantPast
     @State private var attempt = 0
     /// The episode that took over when the one before it ended.
     @State private var following: WatchItem?
@@ -238,7 +292,7 @@ struct PlayerScreen: View {
         .task(id: stream.phase) { if stream.phase == .ended { await ended() } }
         .task { await keepTime() }
         .onDisappear {
-            stream.stop()
+            stream.close()
             if sleep.choice == .afterEpisode { sleep.choose(.off) }
             TVTopShelfContentProvider.topShelfContentDidChange()
         }
@@ -309,7 +363,7 @@ struct PlayerScreen: View {
         guard !child.lock.timeIsUp else { return }
         switch current {
         case .live(let channel):
-            stream.load([channel.url], live: true, sound: channel.kind == .radio)
+            stream.load([channel.url], live: true, sound: soundInfo)
         case .watch(let item, let fromStart):
             stream.beginLoading()
             do {
@@ -318,7 +372,7 @@ struct PlayerScreen: View {
                 // A retry carries on from where it broke, even if this began from the start.
                 let resume = !fromStart || attempt > 0
                 stream.load(
-                    urls, live: false, sound: item.isAudio,
+                    urls, live: false, sound: soundInfo,
                     from: resume ? WatchProgress.shared.item(id: item.id)?.position ?? 0 : 0
                 ) { position, duration in
                     WatchProgress.shared.record(item, position: position, duration: duration)
@@ -364,13 +418,32 @@ struct PlayerScreen: View {
         paused ? .paused : stream.phase == .loading ? .loading : .playing
     }
 
+    private var soundInfo: SoundInfo? {
+        switch current {
+        case .live(let channel) where channel.kind == .radio:
+            SoundInfo(title: channel.name, artist: channel.tagline, live: true) { play($0, toggleRadio) }
+        case .watch(let item, _) where item.isAudio:
+            SoundInfo(title: item.title, artist: item.showTitle, live: false) { play($0, toggleEpisode) }
+        default: nil
+        }
+    }
+
+    /// From outside the screen: a phone, the speaker itself, or Siri.
+    private func play(_ wanted: Bool?, _ toggle: () -> Void) {
+        // The remote's own button may arrive both here and as a press on the screen.
+        guard wanted != !paused, Date().timeIntervalSince(toggled) > 0.5 else { return }
+        toggle()
+    }
+
     private func toggleEpisode() {
         guard stream.phase == .ready else { return }
+        toggled = Date()
         paused ? stream.player.play() : stream.player.pause()
         paused.toggle()
     }
 
     private func toggleRadio() {
+        toggled = Date()
         if paused {
             // Rejoin the broadcast rather than resuming from an old buffer.
             attempt += 1
