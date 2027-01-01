@@ -17,6 +17,7 @@ actor ImageLoader {
     /// Remembered between launches: looking takes a good while for a pageful, and the
     /// artwork behind a URL is fixed.
     private var titled = UserDefaults.standard.dictionary(forKey: titledKey) as? [String: Bool] ?? [:]
+    private var looking: [URL: Task<Void, Never>] = [:]
     private var inFlight: [URL: Task<UIImage?, Never>] = [:]
 
     private init() {
@@ -61,7 +62,19 @@ actor ImageLoader {
         return titled[url.absoluteString] ?? false
     }
 
+    /// The answer if there is one already, and no title otherwise.
+    func isKnownTitled(_ url: URL) -> Bool { titled[kvfCardImageURL(url).absoluteString] ?? false }
+
+    /// Those asking about the same picture share the one look.
     private func lookForTitle(_ url: URL) async {
+        if let running = looking[url] { return await running.value }
+        let task = Task { await readTitle(url) }
+        looking[url] = task
+        await task.value
+        looking[url] = nil
+    }
+
+    private func readTitle(_ url: URL) async {
         guard let image = await image(for: url)?.cgImage else { return }
         // Off the actor, so the grids get their pictures meanwhile.
         let found = await Task.detached { () -> Bool? in

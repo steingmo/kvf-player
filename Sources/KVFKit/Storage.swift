@@ -22,3 +22,20 @@ enum Storage {
         defaults.set(try? JSONEncoder().encode(value), forKey: key)
     }
 }
+
+/// For what is too large for the defaults, which tvOS limits to half a megabyte. The
+/// system may clear these, so only for what can be fetched again.
+public enum CacheFile {
+    private static func url(_ name: String) -> URL {
+        URL.cachesDirectory.appending(path: "\(name).json")
+    }
+
+    public static func load<Value: Decodable>(_ name: String) -> Value? {
+        guard let data = try? Data(contentsOf: url(name)) else { return nil }
+        return try? JSONDecoder().decode(Value.self, from: data)
+    }
+
+    public static func save(_ value: some Encodable, as name: String) {
+        try? JSONEncoder().encode(value).write(to: url(name), options: .atomic)
+    }
+}

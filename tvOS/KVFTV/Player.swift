@@ -280,7 +280,8 @@ struct PlayerScreen: View {
                 ProgressView()
             } else {
                 VideoScreen(
-                    player: stream.player, live: isLive, choice: sleep.choice, minutesLeft: sleep.minutesLeft
+                    player: stream.player, live: isLive, choice: sleep.choice, minutesLeft: sleep.minutesLeft,
+                    info: liveChannel.map(LiveInfo.init)
                 )
                 .ignoresSafeArea()
             }
@@ -291,6 +292,8 @@ struct PlayerScreen: View {
         .task(id: "\(current.id) \(attempt)") { await start() }
         .task(id: stream.phase) { if stream.phase == .ended { await ended() } }
         .task { await keepTime() }
+        // The page behind may be another one than Beinleiðis.
+        .task(id: current.id) { if liveChannel?.guideKind != nil { await OnAir.shared.follow() } }
         .onDisappear {
             stream.close()
             if sleep.choice == .afterEpisode { sleep.choose(.off) }
@@ -305,6 +308,8 @@ struct PlayerScreen: View {
         case .watch(let item, _): item.isAudio
         }
     }
+
+    private var liveChannel: Channel? { if case .live(let channel) = current { channel } else { nil } }
 
     private var isLive: Bool { if case .live = current { true } else { false } }
 

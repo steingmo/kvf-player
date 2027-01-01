@@ -114,6 +114,7 @@ check("no error at all is unknown", Failure(nil) == .unknown)
 // MARK: stripTags
 
 check("stripTags strips markup and entities", stripTags("<b>Dagur &amp;  Vika</b>\n") == "Dagur & Vika")
+check("stripTags reads numbered characters", stripTags("&#039;50 ár&#39; &#8211; &#99999999;") == "'50 ár' –")
 
 // MARK: guide
 
@@ -149,6 +150,74 @@ let imageOnlyHTML = """
 let imageOnly = parseGuideHTML(imageOnlyHTML)
 check("guide still reads an image-only row", imageOnly.first?.image != nil)
 check("guide will not expand a row with no description", imageOnly.first?.hasDetail == false)
+
+// MARK: from the schedule to what can be seen again
+
+func sent(_ date: String, _ rows: [(time: String, title: String, subtitle: String)]) -> GuideDay {
+    let html = rows.map {
+        """
+        <div class="views-row"><div class="s-normal">\($0.time)
+          <div class="s-heiti">\($0.title)</div><div class="s-subtitle">\($0.subtitle)</div>
+        </div></div>
+        """
+    }.joined()
+    return GuideDay(kind: .radio, date: date, entries: parseGuideHTML(html))
+}
+
+func recorded(_ parts: [(title: String, day: String)]) -> [RecordedShow] {
+    let show = Show(feedID: "1", title: "Sending", kind: .radio)
+    return [RecordedShow(page: .show(show), parts: parts.map { part in
+        let parsed = part.day.split(separator: "-").compactMap { Int($0) }
+        let date = faroeseCalendar.date(from: DateComponents(year: parsed[0], month: parsed[1], day: parsed[2], hour: 12))
+        let episode = Episode(
+            id: part.title + part.day, title: part.title, date: date, durationSec: 0, description: "",
+            mediaURL: URL(string: "https://kvf.fo/a.m4a")!, kind: .radio)
+        return .init(item: WatchItem(show: show, episode: episode, image: nil), date: date)
+    })]
+}
+
+/// Title and day of the episode an entry leads to; "page" when it is only the programme.
+func found(_ day: GuideDay, _ index: Int, _ shows: [RecordedShow]) -> String? {
+    switch day.recording(of: day.entries[index], among: shows) {
+    case .episode(let item):
+        if case .show(_, let id, _) = item.source { return id } else { return nil }
+    case .show, .vit: return "page"
+    case nil: return nil
+    }
+}
+
+let breddin = recorded([("Breddin: b", "2026-12-11"), ("Breddin: a", "2026-12-10"), ("Breddin: gamalt", "2026-11-01")])
+let breddinDay = sent("2026-12-11", [
+    ("05:00", "Breddin", ""), ("10:00", "Breddin", ""), ("20:00", "Breddin (e)", ""), ("00:05", "Breddin", ""),
+])
+check("the same day's episode is found", found(breddinDay, 1, breddin) == "Breddin: b2026-12-11")
+check("a rerun in the small hours is from the day before", found(breddinDay, 0, breddin) == "Breddin: a2026-12-10")
+check("a rerun in the evening is from the same day", found(breddinDay, 2, breddin) == "Breddin: b2026-12-11")
+check("so is one after midnight", found(breddinDay, 3, breddin) == "Breddin: b2026-12-11")
+check("with no episode from around then the page is given",
+      found(sent("2026-12-20", [("10:00", "Breddin", "")]), 0, breddin) == "page")
+check("a programme that is not on demand has no link", found(breddinDay, 1, []) == nil)
+
+let jol = recorded([
+    ("Jól 2026 - 2:2", "2026-12-27"), ("Jól 2026 - 1:2", "2026-12-25"), ("Jól 2023 - 1:2", "2023-12-25"),
+])
+check("the part number decides, not the day",
+      found(sent("2026-12-27", [("13:15", "Jól", "konsert (1:2)")]), 0, jol) == "Jól 2026 - 1:22026-12-25")
+check("another year's part is not taken",
+      found(sent("2024-12-27", [("13:15", "Jól", "konsert (2:2)")]), 0, jol) == "page")
+check("an unknown part gives the page",
+      found(sent("2026-12-27", [("13:15", "Jól", "(3:5)")]), 0, jol) == "page")
+check("a numbered title is found however old",
+      found(sent("2026-12-24", [("13:35", "Jólakongur 23", "")]), 0,
+            recorded([("Jólakongur 24", "2020-12-24"), ("Jólakongur 23", "2020-12-23")])) == "Jólakongur 232020-12-23")
+check("two from the same day are not guessed between",
+      found(sent("2026-12-27", [("13:15", "Mono", "")]), 0,
+            recorded([("Mono a", "2026-12-27"), ("Mono b", "2026-12-27")])) == "page")
+check("titles match without part and rerun mark",
+      programmeKey("Mannakor og korona (3:4) (e)") == programmeKey("Mannakor og Korona")
+          && programmeKey("Gott nýggjár Mr. Bean") != programmeKey("Gott nýggjár!"))
+check("a day to come has nothing to see again",
+      sent("2999-01-01", [("10:00", "Breddin", "")]).past().isEmpty && breddinDay.past().count == 4)
 
 // MARK: image URLs
 

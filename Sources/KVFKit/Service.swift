@@ -20,6 +20,11 @@ public enum HTTPError: LocalizedError {
 public actor KVFService {
     public static let shared = KVFService()
 
+    /// Set before the first use of `shared`. The lists of programmes are then saved, and
+    /// used however old they are, so there is something to show at once. Whoever sets it
+    /// looks at `listsFetchedAt` and forces new ones.
+    nonisolated(unsafe) public static var keepsLists = false
+
     private struct Cached<Value> {
         let value: Value
         let fetchedAt: Date
@@ -27,13 +32,27 @@ public actor KVFService {
         func valid(for ttl: TimeInterval) -> Bool { Date().timeIntervalSince(fetchedAt) < ttl }
     }
 
-    private static let catalogueTTL: TimeInterval = 6 * 60 * 60
+    private struct SavedLists: Codable {
+        var catalogue: [Show] = []
+        var topics: [Kind: [ShowSection]] = [:]
+        var catalogueFetchedAt = Date.distantPast
+        var vit: [VitShow] = []
+        var vitFront: [VitShow] = []
+        var vitFetchedAt = Date.distantPast
+    }
+
+    private static let catalogueTTL: TimeInterval = keepsLists ? .infinity : 6 * 60 * 60
+    private static let listsFile = "kvf.lists"
     private static let episodesTTL: TimeInterval = 10 * 60
     private static let guideTTL: TimeInterval = 15 * 60  // a live schedule drifts as programmes run over/under
 
     private var catalogueCache: Cached<[Show]>?
+    private var topicsCache: [Kind: Cached<[ShowSection]>] = [:]
     private var vitCache: Cached<[VitShow]>?
     private var vitFront: [VitShow] = []
+    // Several pages ask at the same time when the app starts.
+    private var catalogueFetch: Task<[Show], Error>?
+    private var vitFetch: Task<[VitShow], Error>?
     private var episodesCache: [String: Cached<ShowEpisodes>] = [:]
     private var guideCache: [String: Cached<GuideDay>] = [:]
     private var vitShowCache: [String: Cached<VitShowDetail>] = [:]
@@ -49,6 +68,34 @@ public actor KVFService {
         ]
         return URLSession(configuration: config)
     }()
+
+    private init() {
+        guard Self.keepsLists, let saved: SavedLists = CacheFile.load(Self.listsFile) else { return }
+        if !saved.catalogue.isEmpty {
+            catalogueCache = Cached(value: saved.catalogue, fetchedAt: saved.catalogueFetchedAt)
+            topicsCache = saved.topics.mapValues { Cached(value: $0, fetchedAt: saved.catalogueFetchedAt) }
+        }
+        if !saved.vit.isEmpty {
+            vitCache = Cached(value: saved.vit, fetchedAt: saved.vitFetchedAt)
+            vitFront = saved.vitFront
+        }
+    }
+
+    /// How old the lists are. Nil until there are both.
+    public var listsFetchedAt: Date? {
+        guard let catalogueCache, let vitCache else { return nil }
+        return min(catalogueCache.fetchedAt, vitCache.fetchedAt)
+    }
+
+    private func saveLists() {
+        guard Self.keepsLists else { return }
+        CacheFile.save(
+            SavedLists(
+                catalogue: catalogueCache?.value ?? [], topics: topicsCache.mapValues(\.value),
+                catalogueFetchedAt: catalogueCache?.fetchedAt ?? .distantPast,
+                vit: vitCache?.value ?? [], vitFront: vitFront, vitFetchedAt: vitCache?.fetchedAt ?? .distantPast),
+            as: Self.listsFile)
+    }
 
     private func fetchData(_ url: URL) async throws -> Data {
         let (data, response) = try await session.data(from: url)
@@ -68,19 +115,32 @@ public actor KVFService {
 
     public func catalogue(force: Bool = false) async throws -> [Show] {
         if !force, let cached = catalogueCache, cached.valid(for: Self.catalogueTTL) { return cached.value }
+        if let catalogueFetch { return try await catalogueFetch.value }
+        let task = Task { try await fetchCatalogue() }
+        catalogueFetch = task
+        defer { catalogueFetch = nil }
+        return try await task.value
+    }
 
+    private func fetchCatalogue() async throws -> [Show] {
         async let hub = fetchText("\(base)/podcast")
         async let tv = try? fetchText(indexPage(.tv))
         async let radio = try? fetchText(indexPage(.radio))
 
         var kindByTitle: [String: Kind] = [:]
-        if let html = await tv { kindByTitle.merge(kinds(inIndex: html, kind: .tv)) { _, new in new } }
-        if let html = await radio { kindByTitle.merge(kinds(inIndex: html, kind: .radio)) { _, new in new } }
+        let pages = [(Kind.tv, await tv), (.radio, await radio)]
+        for case (let kind, let html?) in pages {
+            kindByTitle.merge(kinds(inIndex: html, kind: kind)) { _, new in new }
+        }
 
         let shows = buildCatalogue(hubHTML: try await hub, kindByTitle: kindByTitle)
         guard !shows.isEmpty else { throw FeedError.layoutChanged("sendingarskránni") }
 
         catalogueCache = Cached(value: shows, fetchedAt: Date())
+        for case (let kind, let html?) in pages {
+            keep(parseSections(html, kind: kind, in: shows).topics, for: kind)
+        }
+        saveLists()
         log.info("Parsed \(shows.count) on-demand shows")
         return shows
     }
@@ -107,10 +167,18 @@ public actor KVFService {
 
     /// The programmes by topic, the way KVF has arranged them.
     public func topics(kind: Kind) async throws -> [ShowSection] {
-        async let html = fetchText(indexPage(kind))
-        let topics = parseSections(try await html, kind: kind, in: try await catalogue()).topics
+        // They usually come with the catalogue.
+        let shows = try await catalogue()
+        if let cached = topicsCache[kind], cached.valid(for: Self.catalogueTTL) { return cached.value }
+        let topics = parseSections(try await fetchText(indexPage(kind)), kind: kind, in: shows).topics
         guard !topics.isEmpty else { throw FeedError.layoutChanged("bólkunum") }
+        keep(topics, for: kind)
+        saveLists()
         return topics
+    }
+
+    private func keep(_ topics: [ShowSection], for kind: Kind) {
+        if !topics.isEmpty { topicsCache[kind] = Cached(value: topics, fetchedAt: Date()) }
     }
 
     private nonisolated func indexPage(_ kind: Kind) -> String { "\(base)/\(kind == .tv ? "sjon" : "ljod")" }
@@ -175,6 +243,51 @@ public actor KVFService {
         let day = GuideDay(kind: kind, date: date, entries: entries)
         guideCache[key] = Cached(value: day, fetchedAt: Date())
         return day
+    }
+
+    /// What can be seen or heard again of what this day has already sent. Programmes
+    /// whose episodes cannot be read still lead to their page.
+    public func recordings(of day: GuideDay, at now: Date = Date()) async -> [GuideEntry.ID: Recording] {
+        let past = day.past(at: now)
+        guard !past.isEmpty, let shows = try? await catalogue() else { return [:] }
+        // Children's programmes come first: their pages in VIT have pictures.
+        let vit = day.kind == .tv ? (try? await vitShows()) ?? [] : []
+
+        let wanted = Set(past.map { programmeKey($0.title) })
+        let pages = vit.filter { wanted.contains(programmeKey($0.title)) }.map { (programmeKey($0.title), Recording.vit($0)) }
+            + shows.filter { $0.kind == day.kind && wanted.contains(programmeKey($0.title)) }
+                .map { (programmeKey($0.title), Recording.show($0)) }
+
+        // A few at a time to go easy on kvf.fo.
+        var found: [String: [RecordedShow]] = [:]
+        for start in stride(from: 0, to: pages.count, by: 8) {
+            guard !Task.isCancelled else { return [:] }
+            let some = Array(pages[start..<min(start + 8, pages.count)])
+            let read = await withTaskGroup(of: (Int, RecordedShow).self) { group in
+                for (index, page) in some.enumerated() {
+                    group.addTask { (index, RecordedShow(page: page.1, parts: await self.parts(of: page.1))) }
+                }
+                return await group.reduce(into: [(Int, RecordedShow)]()) { $0.append($1) }
+            }
+            for (index, show) in read.sorted(by: { $0.0 < $1.0 }) { found[some[index].0, default: []].append(show) }
+        }
+        return past.reduce(into: [:]) { links, entry in
+            links[entry.id] = found[programmeKey(entry.title)].flatMap { day.recording(of: entry, among: $0) }
+        }
+    }
+
+    private func parts(of page: Recording) async -> [RecordedShow.Part] {
+        switch page {
+        case .episode: return []
+        case .show(let show):
+            guard let detail = try? await episodes(feedID: show.feedID) else { return [] }
+            return detail.episodes.map {
+                .init(item: WatchItem(show: show, episode: $0, image: detail.image), date: $0.date)
+            }
+        case .vit(let show):
+            guard let detail = try? await vitShow(show) else { return [] }
+            return detail.episodes.map { .init(item: WatchItem(show: show, episode: $0), date: $0.date) }
+        }
     }
 
     // MARK: VIT
@@ -262,13 +375,21 @@ public actor KVFService {
 
     public func vitShows(force: Bool = false) async throws -> [VitShow] {
         if !force, let cached = vitCache, cached.valid(for: Self.catalogueTTL) { return cached.value }
+        if let vitFetch { return try await vitFetch.value }
+        let task = Task { try await fetchVitShows() }
+        vitFetch = task
+        defer { vitFetch = nil }
+        return try await task.value
+    }
 
+    private func fetchVitShows() async throws -> [VitShow] {
         let html = try await fetchText("\(base)/sjon/vit")
         let shows = parseVitShows(html)
         guard !shows.isEmpty else { throw FeedError.layoutChanged("VIT-skránni") }
 
         vitCache = Cached(value: shows, fetchedAt: Date())
         vitFront = Array(parseVitPageOrder(html).prefix(6))
+        saveLists()
         return shows
     }
 

@@ -19,14 +19,20 @@ private func group(_ re: Regex<AnyRegexOutput>, _ text: some StringProtocol, _ n
 private let tagRE = rx("<[^>]*>")
 private let whitespaceRE = rx("\\s+")
 private let entities = [
-    ("&nbsp;", " "), ("&amp;", "&"), ("&#39;", "'"), ("&apos;", "'"),
+    ("&nbsp;", " "), ("&amp;", "&"), ("&apos;", "'"),
     ("&quot;", "\""), ("&lt;", "<"), ("&gt;", ">"),
 ]
+
+private let numberedRE = rx("&#([0-9]+);")
 
 public func stripTags(_ html: some StringProtocol) -> String {
     var text = String(html).replacing(tagRE, with: "")
     for (entity, replacement) in entities {
         text = text.replacingOccurrences(of: entity, with: replacement)
+    }
+    // By number, with or without leading zeros: kvf.fo writes &#039;.
+    text = text.replacing(numberedRE) { match in
+        match[1].substring.flatMap { UInt32($0) }.flatMap(Unicode.Scalar.init).map(String.init) ?? ""
     }
     return text.replacing(whitespaceRE, with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
 }
@@ -103,7 +109,7 @@ public func buildCatalogue(hubHTML: String, kindByTitle: [String: Kind]) -> [Sho
 }
 
 /// One of the rows on KVF's TV and radio pages, such as "Samfelag" or "Tónleikur".
-public struct ShowSection: Identifiable, Hashable, Sendable {
+public struct ShowSection: Identifiable, Hashable, Codable, Sendable {
     public let title: String
     public let shows: [Show]
 

@@ -60,6 +60,8 @@ struct VideoScreen: UIViewControllerRepresentable {
     let live: Bool
     let choice: SleepTimer.Choice
     let minutesLeft: Int?
+    /// For live television.
+    let info: LiveInfo?
 
     struct Shown: Equatable {
         let live: Bool
@@ -67,7 +69,10 @@ struct VideoScreen: UIViewControllerRepresentable {
         let minutesLeft: Int?
     }
 
-    final class Coordinator { var shown: Shown? }
+    final class Coordinator {
+        var shown: Shown?
+        var info: LiveInfo?
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -79,6 +84,14 @@ struct VideoScreen: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
         if controller.player !== player { controller.player = player }
+        if let info, context.coordinator.info != info {
+            context.coordinator.info = info
+            player.currentItem?.externalMetadata = info.metadata
+            // Once there it stays, and follows the clock by itself.
+            if info.hasSchedule, controller.customInfoViewControllers.isEmpty {
+                controller.customInfoViewControllers = [ScheduleStrip.controller(for: info.channel)]
+            }
+        }
         let shown = Shown(live: live, choice: choice, minutesLeft: minutesLeft)
         guard context.coordinator.shown != shown else { return }
         context.coordinator.shown = shown

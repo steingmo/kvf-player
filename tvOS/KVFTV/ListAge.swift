@@ -15,17 +15,20 @@ final class ListAge {
     /// again, but keeps what it has until then.
     private(set) var turn = 0
 
-    @ObservationIgnored private var fetchedAt = Date()
     @ObservationIgnored private var busy = false
 
     /// Called when the app comes to the front.
     func check() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        // Without any yet, the pages are fetching the first ones. Those from the last
+        // time the app was open are shown meanwhile.
+        guard let fetchedAt = await KVFService.shared.listsFetchedAt else { return }
         let age = Date().timeIntervalSince(fetchedAt)
         // A new day brings another programme to the top of VIT.
         let newDay = todayDateString(fetchedAt) != todayDateString()
-        guard !busy, newDay || age < 0 || age > Self.maxAge else { return }
-        busy = true
-        defer { busy = false }
+        guard newDay || age < 0 || age > Self.maxAge else { return }
         // The network can take a moment to return after the Apple TV has been asleep.
         for pause in [0, 5, 20] {
             try? await Task.sleep(for: .seconds(pause))
@@ -33,7 +36,6 @@ final class ListAge {
             async let shows = try? KVFService.shared.catalogue(force: true)
             let (gotVit, gotShows) = await (vit != nil, shows != nil)
             if gotVit, gotShows {
-                fetchedAt = Date()
                 turn += 1
                 return
             }

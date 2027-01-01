@@ -17,15 +17,19 @@ final class OnAir {
     /// A schedule that cannot be read is simply left out: the channels still play.
     func follow() async {
         while !Task.isCancelled {
-            clock = Date()
-            for kind in [Kind.tv, .radio] {
-                // Cached by the service, so this rarely reaches the network.
-                if let day = try? await KVFService.shared.guideDay(kind: kind, date: todayDateString(clock)) {
-                    days[kind] = day
-                }
-            }
+            await refresh()
             try? await Task.sleep(for: .seconds(30))
         }
+    }
+
+    func refresh() async {
+        clock = Date()
+        let today = todayDateString(clock)
+        // Cached by the service, so this rarely reaches the network.
+        async let tv = try? KVFService.shared.guideDay(kind: .tv, date: today)
+        async let radio = try? KVFService.shared.guideDay(kind: .radio, date: today)
+        if let day = await tv { days[.tv] = day }
+        if let day = await radio { days[.radio] = day }
     }
 
     func nowAndNext(on channel: Channel) -> (now: GuideEntry?, next: GuideEntry?) {
@@ -50,6 +54,8 @@ struct GuideView: View {
     @State private var date = todayDateString()
     @State private var state: Loadable<GuideDay> = .loading
     @State private var now = Date()
+    /// Comes after the list itself, since every programme's episodes have to be read.
+    @State private var recordings: [GuideEntry.ID: Recording] = [:]
 
     var body: some View {
         HStack(alignment: .top, spacing: 60) {
@@ -70,7 +76,13 @@ struct GuideView: View {
                 case .failed(let message):
                     LoadingState(message: message) { await load() }
                 case .loaded(let day):
-                    GuideList(day: day, onAir: day.onAir(now: now)).id(day.date)
+                    GuideList(day: day, onAir: day.onAir(now: now), recordings: recordings)
+                        .id(day.date)
+                        // Again when a programme ends, as it may now be seen again.
+                        .task(id: day.onAir(now: now)) {
+                            let found = await KVFService.shared.recordings(of: day)
+                            if !Task.isCancelled { recordings = found }
+                        }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -94,6 +106,8 @@ struct GuideView: View {
     }
 
     private func load() async {
+        // Coming back from a programme should find the list as it was left.
+        if case .loaded(let day) = state, day.date == date { return }
         state = .loading
         do {
             let day = try await KVFService.shared.guideDay(kind: kind, date: date)
@@ -109,6 +123,7 @@ struct GuideView: View {
 private struct GuideList: View {
     let day: GuideDay
     let onAir: GuideEntry.ID?
+    let recordings: [GuideEntry.ID: Recording]
 
     @State private var expanded: GuideEntry.ID?
     @FocusState private var focused: GuideEntry.ID?
@@ -121,14 +136,29 @@ private struct GuideList: View {
                 Button {
                     if entry.id == onAir, let channel {
                         Router.shared.playing = .live(channel)
+                    } else if let recording = recordings[entry.id] {
+                        open(recording)
                     } else {
-                        expanded = expanded == entry.id ? nil : entry.id
+                        toggle(entry)
                     }
                 } label: {
                     // A press on the one on air plays it, so its description is always open.
                     GuideRow(
-                        entry: entry, onAir: entry.id == onAir,
+                        entry: entry, onAir: entry.id == onAir, recording: recordings[entry.id],
                         expanded: entry.id == onAir || entry.id == expanded)
+                }
+                .contextMenu {
+                    // A press does something else here, so the description is in the menu.
+                    if let recording = recordings[entry.id], entry.id != onAir {
+                        if entry.hasDetail {
+                            Button(expanded == entry.id ? "Goym tekstin" : "Les um sendingina", systemImage: "text.alignleft") {
+                                toggle(entry)
+                            }
+                        }
+                        if case .episode(let item) = recording {
+                            Button("Allir partar", systemImage: "list.bullet") { openPage(of: item) }
+                        }
+                    }
                 }
                 .focused($focused, equals: entry.id)
             }
@@ -138,11 +168,37 @@ private struct GuideList: View {
             }
         }
     }
+
+    private func toggle(_ entry: GuideEntry) { expanded = expanded == entry.id ? nil : entry.id }
+
+    private func open(_ recording: Recording) {
+        switch recording {
+        case .episode(let item): Router.shared.playing = .watch(item, fromStart: false)
+        case .show(let show): push(show)
+        case .vit(let show): push(show)
+        }
+    }
+
+    private func openPage(of item: WatchItem) {
+        switch item.source {
+        case .show(let show, _, _): push(show)
+        case .vit(let show, _): push(show)
+        }
+    }
+
+    /// On top of the schedule, so Back returns to it.
+    private func push(_ show: some Hashable) {
+        switch day.kind {
+        case .tv: Router.shared.livePath.append(show)
+        case .radio: Router.shared.liveRadioPath.append(show)
+        }
+    }
 }
 
 private struct GuideRow: View {
     let entry: GuideEntry
     let onAir: Bool
+    let recording: Recording?
     let expanded: Bool
 
     var body: some View {
@@ -173,6 +229,16 @@ private struct GuideRow: View {
             Spacer(minLength: 0)
             if onAir {
                 Label("Spæl", systemImage: "play.fill").font(.caption)
+            } else if let recording {
+                Group {
+                    if case .episode(let item) = recording {
+                        Label(item.isAudio ? "Lurta" : "Hygg", systemImage: "play.fill")
+                    } else {
+                        Label("Partar", systemImage: "list.bullet")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             } else if entry.hasDetail {
                 Image(systemName: expanded ? "chevron.up" : "chevron.down")
                     .font(.caption)

@@ -8,7 +8,7 @@ struct ShowsBrowseView: View {
     let kind: Kind
 
     @State private var state: Loadable<Lists> = .loading
-    @State private var featured: [Featured] = []
+    @State private var featured: [Featured]?
     @State private var age = ListAge.shared
     /// The turn of the lists that the page shows.
     @State private var shown = 0
@@ -89,20 +89,18 @@ struct ShowsBrowseView: View {
             let shows = try await KVFService.shared.catalogue().filter { $0.kind == kind }
             // The full list is enough to go on without them.
             let topics = (try? await KVFService.shared.topics(kind: kind)) ?? []
-            // Before anything is shown, so the rows do not push the page down under the viewer.
+            let loaded = Loadable.loaded(Lists(shows: shows, topics: topics))
             let kind = kind
             if LookSetting.shared.look == .simple {
-                await wait(atMost: 6) {
-                    switch kind {
-                    case .tv: await FeaturedShows.shared.loadShows()
-                    case .radio: await FeaturedShows.shared.loadRadio()
-                    }
-                }
-                featured = kind == .tv ? FeaturedShows.shared.shows : FeaturedShows.shared.radio
+                let row: FeaturedShows.Row = kind == .tv ? .shows : .radio
+                featured = await firstFeatured(from: row)
+                state = loaded
+                featured = await newFeatured(from: row)
             } else {
+                // Before anything is shown, so the rows do not push the page down under the viewer.
                 await wait(atMost: 4) { await Self.refreshNew(kind) }
+                state = loaded
             }
-            state = .loaded(Lists(shows: shows, topics: topics))
             shown = turn
         } catch {
             if !state.isLoaded { state = .failed(loadFailureMessage(error)) }

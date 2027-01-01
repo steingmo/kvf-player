@@ -204,7 +204,7 @@ struct ShowCardLink: View {
     }
 }
 
-enum AnyShow: Identifiable, Sendable {
+enum AnyShow: Identifiable, Codable, Sendable {
     case vit(VitShow), show(Show)
 
     var id: String {

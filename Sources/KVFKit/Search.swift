@@ -2,7 +2,7 @@ import Foundation
 
 /// Lowercased with accents and Faroese letters flattened, so a remote with an
 /// English keyboard can still find "Góðan morgun Føroyar" by typing "godan foroyar".
-private func searchKey(_ text: String) -> String {
+func searchKey(_ text: String) -> String {
     text.lowercased()
         .replacingOccurrences(of: "ð", with: "d")
         .replacingOccurrences(of: "ø", with: "o")

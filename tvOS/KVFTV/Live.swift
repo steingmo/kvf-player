@@ -69,6 +69,8 @@ struct LiveBrowseView: View {
             }
             // The guide's value is the kind of channel it covers.
             .navigationDestination(for: Kind.self) { GuideView(kind: $0) }
+            .navigationDestination(for: Show.self) { ShowView(show: $0) }
+            .navigationDestination(for: VitShow.self) { VitShowView(show: $0) }
         }
         .task { await OnAir.shared.follow() }
     }
@@ -116,19 +118,7 @@ private struct MainChannel: View {
                     Text(now.subtitle).font(.system(size: 28)).lineLimit(1).opacity(0.85)
                 }
                 Spacer()
-                HStack(spacing: 24) {
-                    Text(now.time)
-                    if let next, let progress = OnAir.shared.progress(on: channel) {
-                        Capsule().fill(.white.opacity(0.3))
-                            .overlay(alignment: .leading) {
-                                GeometryReader { Capsule().fill(.white).frame(width: $0.size.width * progress) }
-                            }
-                            .frame(height: 10)
-                        Text(next.time)
-                    }
-                }
-                .font(.system(size: 26, weight: .semibold))
-                .monospacedDigit()
+                OnAirTimes(channel: channel, now: now, next: next).font(.system(size: 26, weight: .semibold))
             }
         }
         .foregroundStyle(.white)
@@ -137,6 +127,28 @@ private struct MainChannel: View {
         .background(LinearGradient(
             colors: [kvfRed, Color(red: 0.4, green: 0.07, blue: 0.12)],
             startPoint: .topLeading, endPoint: .bottomTrailing))
+    }
+}
+
+/// When the programme began and ends, and how far it has come.
+struct OnAirTimes: View {
+    let channel: Channel
+    let now: GuideEntry
+    let next: GuideEntry?
+
+    var body: some View {
+        HStack(spacing: 24) {
+            Text(now.time)
+            if let next, let progress = OnAir.shared.progress(on: channel) {
+                Capsule().fill(.white.opacity(0.3))
+                    .overlay(alignment: .leading) {
+                        GeometryReader { Capsule().fill(.white).frame(width: $0.size.width * progress) }
+                    }
+                    .frame(height: 10)
+                Text(next.time)
+            }
+        }
+        .monospacedDigit()
     }
 }
 

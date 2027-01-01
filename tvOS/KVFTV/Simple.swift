@@ -4,14 +4,21 @@ import SwiftUI
 // MARK: - The simple look
 
 /// A programme good enough to fill the screen, with what is needed to play it.
-struct Featured: Identifiable {
+struct Featured: Identifiable, Codable, Sendable {
     let show: AnyShow
     let image: URL
-    let caption: String
     let items: [WatchItem]
     let newest: Date?
 
     var id: String { show.id }
+
+    var caption: String {
+        switch show {
+        case .vit: "VIT" + (items.count > 1 ? " · \(items.count) partar" : "")
+        // Worked out when shown: what was found yesterday may say today.
+        case .show: newest.map { "Nýggjur partur \(formatRecentDate($0))" } ?? ""
+        }
+    }
 
     @MainActor var next: WatchItem? {
         WatchProgress.shared.history.upNext(showID: show.id, among: items, newest: newest)
@@ -19,23 +26,57 @@ struct Featured: Identifiable {
 }
 
 /// Found once for each turn of the lists and shared by the pages that open with it.
+/// Finding them takes many seconds, since the pictures have to be looked at, so they are
+/// saved: the next time the app starts, those are there until the new ones are.
 @MainActor
 final class FeaturedShows {
     static let shared = FeaturedShows()
 
-    private(set) var vit: [Featured] = []
-    private(set) var shows: [Featured] = []
-    private(set) var radio: [Featured] = []
+    enum Row: String, Codable { case vit, shows, radio }
 
-    private var vitTurn = -1
-    private var showsTurn = -1
-    private var radioTurn = -1
-
+    private static let file = "kvf.featured"
     private static let count = 4
 
-    func loadVit() async {
+    private var lists: [Row: [Featured]]
+    /// The turn of the lists that each was found in. Saved ones have none.
+    private var turns: [Row: Int] = [:]
+    private var running: [Row: Task<Void, Never>] = [:]
+
+    private init() { lists = CacheFile.load(Self.file) ?? [:] }
+
+    subscript(_ row: Row) -> [Featured] { lists[row] ?? [] }
+
+    /// Those asking at the same time wait for the same search.
+    func load(_ row: Row) async {
+        if let task = running[row] { return await task.value }
         let turn = ListAge.shared.turn
-        guard vit.isEmpty || vitTurn != turn else { return }
+        guard turns[row] != turn else { return }
+        let task = Task {
+            let found = await find(row)
+            // Those from before are better than none.
+            guard !found.isEmpty else { return }
+            lists[row] = found
+            turns[row] = turn
+            CacheFile.save(lists, as: Self.file)
+        }
+        running[row] = task
+        await task.value
+        running[row] = nil
+    }
+
+    private func find(_ row: Row) async -> [Featured] {
+        switch row {
+        case .vit: return await findVit()
+        case .shows:
+            await NewEpisodes.shared.refresh()
+            return await Self.collect(NewEpisodes.shared.episodes.filter(\.item.isTV), Self.feature)
+        case .radio:
+            await NewEpisodes.shared.refreshRadio()
+            return await Self.collect(NewEpisodes.shared.radioEpisodes, Self.feature)
+        }
+    }
+
+    private func findVit() async -> [Featured] {
         // The programme of the day, and then what KVF has put first.
         let today = await DailyShow.shared.find(isFit: canOpenPage)
         let details = ((try? await KVFService.shared.vitFeatured()) ?? []).filter { $0.show != today?.show }
@@ -45,34 +86,15 @@ final class FeaturedShows {
             let whole = (try? await KVFService.shared.vitShow(detail.show)) ?? detail
             return Self.feature(whole, image: banner)
         }
-        let all = [today.flatMap { today in today.banner.map { Self.feature(today, image: $0) } }].compactMap(\.self) + found
-        // Those from before are better than none.
-        if !all.isEmpty { (vit, vitTurn) = (Array(all.prefix(Self.count)), turn) }
+        let first = today.flatMap { today in today.banner.map { Self.feature(today, image: $0) } }
+        return Array(([first].compactMap(\.self) + found).prefix(Self.count))
     }
 
     nonisolated private static func feature(_ detail: VitShowDetail, image: URL) -> Featured {
         Featured(
             show: .vit(detail.show), image: image,
-            caption: "VIT" + (detail.episodes.count > 1 ? " · \(detail.episodes.count) partar" : ""),
             items: detail.episodes.map { WatchItem(show: detail.show, episode: $0) },
             newest: detail.episodes.first?.date)
-    }
-
-    func loadShows() async {
-        let turn = ListAge.shared.turn
-        guard shows.isEmpty || showsTurn != turn else { return }
-        await NewEpisodes.shared.refresh()
-        let newest = NewEpisodes.shared.episodes.filter(\.item.isTV)
-        let found = await Self.collect(newest, Self.feature)
-        if !found.isEmpty { (shows, showsTurn) = (found, turn) }
-    }
-
-    func loadRadio() async {
-        let turn = ListAge.shared.turn
-        guard radio.isEmpty || radioTurn != turn else { return }
-        await NewEpisodes.shared.refreshRadio()
-        let found = await Self.collect(NewEpisodes.shared.radioEpisodes, Self.feature)
-        if !found.isEmpty { (radio, radioTurn) = (found, turn) }
     }
 
     @Sendable private static func feature(_ new: NewEpisode) async -> Featured? {
@@ -81,7 +103,7 @@ final class FeaturedShows {
                   let detail = try? await KVFService.shared.episodes(feedID: show.feedID)
             else { return nil }
             return Featured(
-                show: .show(show), image: image, caption: "Nýggjur partur \(formatRecentDate(new.date))",
+                show: .show(show), image: image,
                 items: detail.episodes.map { WatchItem(show: show, episode: $0, image: detail.image) },
                 newest: new.date)
     }
@@ -94,7 +116,8 @@ final class FeaturedShows {
             for (index, source) in sources.prefix(8).enumerated() {
                 group.addTask {
                     let featured = await make(source)
-                    if let featured { _ = await ImageLoader.shared.hasTitle(featured.image) }
+                    // On radio they all have one.
+                    if let featured, !featured.show.isRadio { _ = await ImageLoader.shared.hasTitle(featured.image) }
                     return (index, featured)
                 }
             }
@@ -102,8 +125,7 @@ final class FeaturedShows {
             var titled: [Int: Featured] = [:]
             for await (index, featured) in group {
                 guard let featured else { continue }
-                // Looked up already, so this only fetches the answer.
-                if await ImageLoader.shared.hasTitle(featured.image) {
+                if await ImageLoader.shared.isKnownTitled(featured.image) {
                     titled[index] = featured
                 } else {
                     clean[index] = featured
@@ -132,7 +154,7 @@ private func fillsScreen(_ url: URL) async -> Bool {
 /// Everything in one place: what is half-seen, what is new, and the way into the rest.
 struct SimpleHomeView: View {
     @State private var state: Loadable<(vit: [VitShow], shows: [Show])> = .loading
-    @State private var featured: [Featured] = []
+    @State private var featured: [Featured]?
     @State private var lists = ListAge.shared
     /// The turn of the lists that the page shows.
     @State private var shown = 0
@@ -164,11 +186,6 @@ struct SimpleHomeView: View {
         let turn = lists.turn
         if state.isLoaded, shown == turn { return await new.refresh() }
         if !state.isLoaded { state = .loading }
-        await wait(atMost: 7) {
-            async let vit: Void = FeaturedShows.shared.loadVit()
-            async let shows: Void = FeaturedShows.shared.loadShows()
-            _ = await (vit, shows)
-        }
         async let vitLoad = KVFService.shared.vitShows()
         async let showLoad = KVFService.shared.catalogue()
         // Either half is worth showing without the other.
@@ -181,19 +198,44 @@ struct SimpleHomeView: View {
             if !state.isLoaded { state = .failed(loadFailureMessage(failure)) }
             return
         }
-        // One from each in turn.
-        let (children, others) = (FeaturedShows.shared.vit, FeaturedShows.shared.shows)
-        featured = Array((0..<max(children.count, others.count)).flatMap { index in
-            [children, others].compactMap { $0.indices.contains(index) ? $0[index] : nil }
-        }.prefix(5))
+        featured = await firstFeatured(from: .vit, .shows)
         state = .loaded((vit, shows))
+        featured = await newFeatured(from: .vit, .shows)
         shown = turn
     }
 }
 
+/// What a page can open with now: nil when nothing is ready yet, not even from the last
+/// time, after waiting a little for it.
+@MainActor func firstFeatured(from rows: FeaturedShows.Row...) async -> [Featured]? {
+    if mixed(rows).isEmpty { await wait(atMost: 3) { await loadAll(rows) } }
+    let found = mixed(rows)
+    return found.isEmpty ? nil : found
+}
+
+/// The newest there is, however long it takes.
+@MainActor func newFeatured(from rows: FeaturedShows.Row...) async -> [Featured] {
+    await loadAll(rows)
+    return mixed(rows)
+}
+
+private func loadAll(_ rows: [FeaturedShows.Row]) async {
+    await withTaskGroup(of: Void.self) { group in
+        for row in rows { group.addTask { await FeaturedShows.shared.load(row) } }
+    }
+}
+
+/// One from each in turn.
+@MainActor private func mixed(_ rows: [FeaturedShows.Row]) -> [Featured] {
+    let lists = rows.map { FeaturedShows.shared[$0] }
+    return Array((0..<(lists.map(\.count).max() ?? 0)).flatMap { index in
+        lists.compactMap { $0.indices.contains(index) ? $0[index] : nil }
+    }.prefix(5))
+}
+
 struct SimpleVitView: View {
     @State private var state: Loadable<[VitShow]> = .loading
-    @State private var featured: [Featured] = []
+    @State private var featured: [Featured]?
     @State private var lists = ListAge.shared
     /// The turn of the lists that the page shows.
     @State private var shown = 0
@@ -230,9 +272,9 @@ struct SimpleVitView: View {
             let shows = try await KVFService.shared.vitShows()
             // Takes a while the first time, so the row may come after the page.
             Task { await new.refreshVit() }
-            await wait(atMost: 6) { await FeaturedShows.shared.loadVit() }
-            featured = FeaturedShows.shared.vit
+            featured = await firstFeatured(from: .vit)
             state = .loaded(shows)
+            featured = await newFeatured(from: .vit)
             shown = turn
         } catch {
             if !state.isLoaded { state = .failed(loadFailureMessage(error)) }
@@ -269,14 +311,16 @@ struct SimpleFavoritesView: View {
 /// A page that opens with full-screen programmes to leaf through, over its rows.
 struct SimplePage<Value, Content: View>: View {
     let state: Loadable<Value>
-    let featured: [Featured]
+    /// Nil while they are being found: the page keeps their place, so that the rows do
+    /// not move when they come.
+    let featured: [Featured]?
     let retry: () async -> Void
     @ViewBuilder let content: (Value) -> Content
 
-    @State private var chosen = 0
+    @State private var chosen: Featured.ID?
 
-    /// Newer lists can have fewer to leaf through than the ones before.
-    private var index: Int { min(chosen, max(featured.count - 1, 0)) }
+    /// Stays on the same programme when newer ones come, if it is still among them.
+    private var index: Int { featured?.firstIndex { $0.id == chosen } ?? 0 }
 
     var body: some View {
         Group {
@@ -288,14 +332,20 @@ struct SimplePage<Value, Content: View>: View {
             case .loaded(let value):
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 44) {
-                        if !featured.isEmpty { Carousel(featured: featured, index: Binding { index } set: { chosen = $0 }) }
+                        if let featured {
+                            if !featured.isEmpty {
+                                Carousel(featured: featured, index: Binding { index } set: { chosen = featured[$0].id })
+                            }
+                        } else {
+                            ProgressView().frame(maxWidth: .infinity).frame(height: carouselHeight)
+                        }
                         content(value)
                     }
                     .padding(.horizontal, 90)
-                    .padding(.top, featured.isEmpty ? 170 : 0)
+                    .padding(.top, featured?.isEmpty == true ? 170 : 0)
                     .padding(.bottom, 80)
                     .background(alignment: .top) {
-                        if !featured.isEmpty { HeroBackdrop(
+                        if let featured, !featured.isEmpty { HeroBackdrop(
                                 url: featured[index].image, look: .simple, titled: featured[index].show.isRadio) }
                     }
                 }
@@ -309,6 +359,8 @@ struct SimplePage<Value, Content: View>: View {
         .navigationDestination(for: Show.self) { ShowView(show: $0) }
     }
 }
+
+private let carouselHeight: CGFloat = 780
 
 /// Going right past the last button brings the next programme, and left past the first
 /// one the previous. From the first programme, left opens the menu.
@@ -343,7 +395,7 @@ private struct Carousel: View {
             .overlay(alignment: .leading) { if index > 0 { edge(.previous).offset(x: -28) } }
             .padding(.top, 12)
         }
-        .frame(height: 780, alignment: .bottomLeading)
+        .frame(height: carouselHeight, alignment: .bottomLeading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottom) { if featured.count > 1 { dots } }
         .focusSection()
@@ -554,34 +606,50 @@ struct SimpleLiveView: View {
 
         NavigationStack(path: kind == .tv ? $router.livePath : $router.liveRadioPath) {
             VStack(alignment: .leading, spacing: 50) {
-                VStack(alignment: .leading, spacing: 14) {
-                    // Between programmes only the channel is named: what comes next would
-                    // look like it was on.
-                    if now != nil {
-                        HStack(spacing: 14) {
-                            Circle().fill(.red).frame(width: 18, height: 18)
+                HStack(alignment: .bottom, spacing: 80) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        // Between programmes only the channel is named: what comes next
+                        // would look like it was on, and is in the list beside.
+                        if let now {
+                            HStack(spacing: 14) {
+                                Circle().fill(.red).frame(width: 18, height: 18)
+                                Text("\(main.name) · Beint nú")
+                            }
+                            .font(.system(size: 29, weight: .bold))
+                            Text(now.title)
+                                .font(.system(size: 88, weight: .heavy))
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.5)
+                            if !now.subtitle.isEmpty {
+                                Text(now.subtitle).font(.system(size: 29)).lineLimit(2).opacity(0.9)
+                            }
+                            OnAirTimes(channel: main, now: now, next: next)
+                                .font(.system(size: 29, weight: .medium))
+                                .frame(maxWidth: 640, alignment: .leading)
+                                .padding(.top, 6)
+                        } else {
                             Text(main.name)
+                                .font(.system(size: 88, weight: .heavy))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.5)
+                            if let next {
+                                Text("Næsta sending byrjar kl. \(next.time)")
+                                    .font(.system(size: 29, weight: .medium)).monospacedDigit().opacity(0.9)
+                            }
                         }
-                        .font(.system(size: 29, weight: .bold))
-                    }
-                    Text(now?.title ?? main.name)
-                        .font(.system(size: 100, weight: .heavy))
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.5)
-                        .frame(maxWidth: 1200, alignment: .leading)
-                    if let times = times(now, next) {
-                        Text(times).font(.system(size: 29, weight: .medium)).monospacedDigit().opacity(0.9)
-                    }
-                    HStack(spacing: 26) {
-                        Button { router.playing = .live(main) } label: { Label(kind == .tv ? "Hygg nú" : "Lurta nú", systemImage: "play.fill") }
-                        NavigationLink(value: kind) {
-                            Label(kind == .tv ? "Sjónvarpsskrá" : "Útvarpsskrá", systemImage: "calendar")
+                        HStack(spacing: 26) {
+                            Button { router.playing = .live(main) } label: { Label(kind == .tv ? "Hygg nú" : "Lurta nú", systemImage: "play.fill") }
+                            NavigationLink(value: kind) {
+                                Label(kind == .tv ? "Sjónvarpsskrá" : "Útvarpsskrá", systemImage: "calendar")
+                            }
                         }
+                        .padding(.top, 14)
                     }
-                    .padding(.top, 14)
+                    .shadow(color: .black.opacity(0.4), radius: 16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    LaterList(entries: OnAir.shared.upcoming(on: main).prefix(6))
                 }
-                .shadow(color: .black.opacity(0.4), radius: 16)
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .focusSection()
 
                 ScrollView(.horizontal) {
@@ -610,15 +678,35 @@ struct SimpleLiveView: View {
             }
             .ignoresSafeArea()
             .navigationDestination(for: Kind.self) { GuideView(kind: $0) }
+            .navigationDestination(for: Show.self) { ShowView(show: $0) }
+            .navigationDestination(for: VitShow.self) { VitShowView(show: $0) }
         }
         .task { await OnAir.shared.follow() }
     }
+}
 
-    private func times(_ now: GuideEntry?, _ next: GuideEntry?) -> String? {
-        switch (now, next) {
-        case (let now?, let next?): "\(now.time)–\(next.time) · Síðani \(next.title)"
-        case (let now?, nil): "Byrjaði kl. \(now.time)"
-        case (nil, _): nil
+/// What the main channel sends for the rest of the day.
+private struct LaterList: View {
+    let entries: ArraySlice<GuideEntry>
+
+    var body: some View {
+        if !entries.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Seinni í dag").font(.system(size: 31, weight: .bold)).padding(.bottom, 14)
+                ForEach(entries) { entry in
+                    Divider()
+                    HStack(spacing: 28) {
+                        Text(entry.time).monospacedDigit().opacity(0.7)
+                        Text(entry.title).fontWeight(.semibold).lineLimit(1)
+                    }
+                    .font(.system(size: 28))
+                    .padding(.vertical, 15)
+                }
+            }
+            .padding(.horizontal, 36)
+            .padding(.vertical, 28)
+            .frame(width: 680, alignment: .leading)
+            .background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 28))
         }
     }
 }

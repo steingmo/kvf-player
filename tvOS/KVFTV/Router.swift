@@ -80,8 +80,9 @@ final class Router {
     var vitPath: [VitShow] = []
     var showPath: [Show] = []
     var radioPath: [Show] = []
-    var livePath: [Kind] = []
-    var liveRadioPath: [Kind] = []
+    /// The schedule, and the programmes it leads to.
+    var livePath = NavigationPath()
+    var liveRadioPath = NavigationPath()
     var playing: Playable?
 
     /// What Back does once there is nothing further back on the page: return to the
@@ -106,7 +107,9 @@ final class Router {
     private func modeChanged() {
         homePath = NavigationPath()
         favoritesPath = NavigationPath()
-        (vitPath, showPath, radioPath, livePath, liveRadioPath) = ([], [], [], [], [])
+        livePath = NavigationPath()
+        liveRadioPath = NavigationPath()
+        (vitPath, showPath, radioPath) = ([], [], [])
         tab = Self.startPage
         TVTopShelfContentProvider.topShelfContentDidChange()
     }

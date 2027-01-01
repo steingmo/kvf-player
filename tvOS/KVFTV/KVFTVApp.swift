@@ -6,6 +6,8 @@ struct KVFTVApp: App {
     init() {
         // The default shared cache is far too small to hold a gridful of artwork.
         URLCache.shared = URLCache(memoryCapacity: 32 << 20, diskCapacity: 256 << 20)
+        // ListAge sees to it that they are renewed.
+        KVFService.keepsLists = true
     }
 
     var body: some Scene {
@@ -57,6 +59,16 @@ private struct Pages: View {
         // The side menu keeps its highlight where it was when the page is changed for
         // it. Built anew, it opens on the page that is showing.
         .id(returns)
+        // Ready before the viewer gets to them.
+        .task(id: ListAge.shared.turn) {
+            // The page that is opening goes first.
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            await OnAir.shared.refresh()
+            guard look == .simple else { return }
+            let rows: [FeaturedShows.Row] = ChildMode.shared.isOn ? [.vit] : [.vit, .shows, .radio]
+            for row in rows where !Task.isCancelled { await FeaturedShows.shared.load(row) }
+        }
         // From the page, Back goes up to the tab bar as usual.
         .onExitCommand(perform: inPage ? nil : back)
     }
